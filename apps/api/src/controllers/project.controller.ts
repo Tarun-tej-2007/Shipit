@@ -100,9 +100,10 @@ export const projectController = {
   },
 
   addMember: async (req: Request, res: Response): Promise<void> => {
+    const actorUserId = getAuthUserId(req);
     const { projectId, role } = getProjectContext(req);
     const input = req.body as AddProjectMemberInput;
-    const member = await projectService.addMember(projectId, role, input);
+    const member = await projectService.addMember(projectId, actorUserId, role, input);
 
     const payload: ApiSuccessResponse<ProjectMemberDTO> = {
       data: member,
@@ -112,13 +113,19 @@ export const projectController = {
   },
 
   updateMemberRole: async (req: Request, res: Response): Promise<void> => {
-    const { projectId, role } = getProjectContext(req);
+    const actorUserId = getAuthUserId(req);
+    const { projectId } = getProjectContext(req);
     const memberUserId = req.params.memberUserId;
     if (!memberUserId) {
       throw new UnauthorizedError('Missing member user ID', 'MISSING_MEMBER_ID');
     }
     const input = req.body as UpdateProjectMemberRoleInput;
-    const updated = await projectService.updateMemberRole(projectId, memberUserId, role, input);
+    const updated = await projectService.updateMemberRole(
+      projectId,
+      actorUserId,
+      memberUserId,
+      input,
+    );
 
     const payload: ApiSuccessResponse<ProjectMemberDTO> = {
       data: updated,
@@ -128,12 +135,13 @@ export const projectController = {
   },
 
   removeMember: async (req: Request, res: Response): Promise<void> => {
-    const { projectId, role } = getProjectContext(req);
+    const actorUserId = getAuthUserId(req);
+    const { projectId } = getProjectContext(req);
     const memberUserId = req.params.memberUserId;
     if (!memberUserId) {
       throw new UnauthorizedError('Missing member user ID', 'MISSING_MEMBER_ID');
     }
-    await projectService.removeMember(projectId, memberUserId, role);
+    await projectService.removeMember(projectId, actorUserId, memberUserId);
 
     const payload: ApiSuccessResponse<MessageResponse> = {
       data: { message: 'Member removed from project' },

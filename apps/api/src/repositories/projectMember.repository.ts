@@ -1,4 +1,4 @@
-import type { ProjectMember, ProjectRole } from '@prisma/client';
+import type { Prisma, ProjectMember, ProjectRole } from '@prisma/client';
 import { ConflictError, ForbiddenError, NotFoundError } from '../utils/errors.js';
 import { prisma } from './prisma.js';
 import type { ProjectMemberWithUser } from './project.repository.js';
@@ -8,6 +8,60 @@ const memberUserSelect = {
   email: true,
   name: true,
 } as const;
+
+interface LockedProjectRow {
+  id: string;
+  owner_id: string;
+}
+
+async function lockActiveProject(
+  tx: Prisma.TransactionClient,
+  projectId: string,
+): Promise<LockedProjectRow> {
+  const rows = await tx.$queryRaw<LockedProjectRow[]>`
+    SELECT id, owner_id
+    FROM projects
+    WHERE id = ${projectId}::uuid
+      AND archived_at IS NULL
+    FOR UPDATE
+  `;
+
+  const project = rows[0];
+  if (!project) {
+    throw new NotFoundError('Project not found', 'PROJECT_NOT_FOUND');
+  }
+
+  return project;
+}
+
+async function assertActorCanManageMembers(
+  tx: Prisma.TransactionClient,
+  projectId: string,
+  actorUserId: string,
+): Promise<ProjectRole> {
+  const actorMembership = await tx.projectMember.findUnique({
+    where: {
+      projectId_userId: {
+        projectId,
+        userId: actorUserId,
+      },
+    },
+    select: { role: true },
+  });
+
+  if (!actorMembership) {
+    throw new ForbiddenError('You do not have access to this project', 'PROJECT_ACCESS_DENIED');
+  }
+
+  if (actorMembership.role !== 'OWNER' && actorMembership.role !== 'ADMIN') {
+    throw new ForbiddenError(
+      `Role '${actorMembership.role}' does not have permission 'member:manage'`,
+      'FORBIDDEN_PROJECT_ACTION',
+    );
+  }
+
+  return actorMembership.role;
+}
 
 export const projectMemberRepository = {
   async findMembership(projectId: string, userId: string): Promise<ProjectMember | null> {
@@ -29,36 +83,60 @@ export const projectMemberRepository = {
     });
   },
 
-  async addMember(
-    projectId: string,
-    userId: string,
-    role: ProjectRole,
-  ): Promise<ProjectMemberWithUser> {
-    return prisma.projectMember.create({
-      data: {
-        projectId,
-        userId,
-        role,
-      },
-      include: { user: { select: memberUserSelect } },
+  async addMemberSafely(params: {
+    projectId: string;
+    actorUserId: string;
+    targetUserId: string;
+    role: ProjectRole;
+  }): Promise<ProjectMemberWithUser> {
+    return prisma.$transaction(async (tx) => {
+      await lockActiveProject(tx, params.projectId);
+      const actorRole = await assertActorCanManageMembers(tx, params.projectId, params.actorUserId);
+
+      if (actorRole === 'ADMIN' && params.role === 'OWNER') {
+        throw new ForbiddenError(
+          'Admins cannot assign the OWNER role',
+          'FORBIDDEN_ROLE_ESCALATION',
+        );
+      }
+
+      const existing = await tx.projectMember.findUnique({
+        where: {
+          projectId_userId: {
+            projectId: params.projectId,
+            userId: params.targetUserId,
+          },
+        },
+        select: { id: true },
+      });
+
+      if (existing) {
+        throw new ConflictError(
+          'User is already a member of this project',
+          'MEMBER_ALREADY_EXISTS',
+        );
+      }
+
+      return tx.projectMember.create({
+        data: {
+          projectId: params.projectId,
+          userId: params.targetUserId,
+          role: params.role,
+        },
+        include: { user: { select: memberUserSelect } },
+      });
     });
   },
 
   async updateRoleSafely(params: {
     projectId: string;
+    actorUserId: string;
     targetUserId: string;
     nextRole: ProjectRole;
-    actorRole: ProjectRole;
   }): Promise<ProjectMemberWithUser> {
     return prisma.$transaction(async (tx) => {
-      const project = await tx.project.findFirst({
-        where: { id: params.projectId, archivedAt: null },
-        select: { id: true, ownerId: true },
-      });
-
-      if (!project) {
-        throw new NotFoundError('Project not found', 'PROJECT_NOT_FOUND');
-      }
+      const project = await lockActiveProject(tx, params.projectId);
+      const actorRole = await assertActorCanManageMembers(tx, params.projectId, params.actorUserId);
 
       const targetMembership = await tx.projectMember.findUnique({
         where: {
@@ -74,7 +152,7 @@ export const projectMemberRepository = {
         throw new NotFoundError('Project member not found', 'MEMBER_NOT_FOUND');
       }
 
-      if (params.actorRole === 'ADMIN') {
+      if (actorRole === 'ADMIN') {
         if (targetMembership.role === 'OWNER') {
           throw new ForbiddenError(
             'Admins cannot modify project owner privileges',
@@ -105,7 +183,7 @@ export const projectMemberRepository = {
           );
         }
 
-        if (project.ownerId === params.targetUserId) {
+        if (project.owner_id === params.targetUserId) {
           const replacementOwner = owners.find((o) => o.userId !== params.targetUserId);
           if (replacementOwner) {
             await tx.project.update({
@@ -126,18 +204,12 @@ export const projectMemberRepository = {
 
   async removeMemberSafely(params: {
     projectId: string;
+    actorUserId: string;
     targetUserId: string;
-    actorRole: ProjectRole;
   }): Promise<void> {
     await prisma.$transaction(async (tx) => {
-      const project = await tx.project.findFirst({
-        where: { id: params.projectId, archivedAt: null },
-        select: { id: true, ownerId: true },
-      });
-
-      if (!project) {
-        throw new NotFoundError('Project not found', 'PROJECT_NOT_FOUND');
-      }
+      const project = await lockActiveProject(tx, params.projectId);
+      const actorRole = await assertActorCanManageMembers(tx, params.projectId, params.actorUserId);
 
       const targetMembership = await tx.projectMember.findUnique({
         where: {
@@ -152,7 +224,7 @@ export const projectMemberRepository = {
         throw new NotFoundError('Project member not found', 'MEMBER_NOT_FOUND');
       }
 
-      if (params.actorRole === 'ADMIN' && targetMembership.role === 'OWNER') {
+      if (actorRole === 'ADMIN' && targetMembership.role === 'OWNER') {
         throw new ForbiddenError(
           'Admins cannot remove a project owner',
           'FORBIDDEN_OWNER_MODIFICATION',
@@ -175,7 +247,7 @@ export const projectMemberRepository = {
           );
         }
 
-        if (project.ownerId === params.targetUserId) {
+        if (project.owner_id === params.targetUserId) {
           const replacementOwner = owners.find((o) => o.userId !== params.targetUserId);
           if (replacementOwner) {
             await tx.project.update({

@@ -204,6 +204,7 @@ export const projectService = {
 
   async addMember(
     projectId: string,
+    actorUserId: string,
     actorRole: ProjectRole,
     input: AddProjectMemberInput,
   ): Promise<ProjectMemberDTO> {
@@ -219,42 +220,39 @@ export const projectService = {
       throw new NotFoundError('No active user found with that email', 'USER_NOT_FOUND');
     }
 
-    const existingMembership = await projectMemberRepository.findMembership(projectId, user.id);
-    if (existingMembership) {
-      throw new ConflictError(
-        'User is already a member of this project',
-        'MEMBER_ALREADY_EXISTS',
-      );
-    }
-
-    const created = await projectMemberRepository.addMember(projectId, user.id, input.role);
+    const created = await projectMemberRepository.addMemberSafely({
+      projectId,
+      actorUserId,
+      targetUserId: user.id,
+      role: input.role,
+    });
     return toMemberDTO(created);
   },
 
   async updateMemberRole(
     projectId: string,
+    actorUserId: string,
     targetUserId: string,
-    actorRole: ProjectRole,
     input: UpdateProjectMemberRoleInput,
   ): Promise<ProjectMemberDTO> {
     const updated = await projectMemberRepository.updateRoleSafely({
       projectId,
+      actorUserId,
       targetUserId,
       nextRole: input.role,
-      actorRole,
     });
     return toMemberDTO(updated);
   },
 
   async removeMember(
     projectId: string,
+    actorUserId: string,
     targetUserId: string,
-    actorRole: ProjectRole,
   ): Promise<void> {
     await projectMemberRepository.removeMemberSafely({
       projectId,
+      actorUserId,
       targetUserId,
-      actorRole,
     });
   },
 };

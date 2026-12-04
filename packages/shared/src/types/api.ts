@@ -1,0 +1,118 @@
+export type ProjectRole = 'OWNER' | 'ADMIN' | 'DEVELOPER' | 'VIEWER';
+
+export interface UserDTO {
+  id: string;
+  email: string;
+  name: string;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AuthResponse {
+  user: UserDTO;
+  accessToken: string;
+  expiresIn: string;
+}
+
+export interface RefreshResponse {
+  accessToken: string;
+  expiresIn: string;
+}
+
+export interface MessageResponse {
+  message: string;
+}
+
+export interface HealthCheckResponse {
+  status: 'ok' | 'degraded';
+  service: string;
+  environment: string;
+  timestamp: string;
+  uptimeSeconds: number;
+  checks: {
+    database: 'up' | 'down';
+  };
+}
+
+export interface ValidationFieldError {
+  field: string;
+  message: string;
+}
+
+export interface ApiErrorResponse {
+  error: {
+    code: string;
+    message: string;
+    requestId?: string;
+    details?: ValidationFieldError[];
+  };
+}
+
+export interface ApiSuccessResponse<T> {
+  data: T;
+  requestId?: string;
+}
+
+export interface PaginationMeta {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+  hasNextPage: boolean;
+  hasPreviousPage: boolean;
+}
+
+export interface ProjectMemberUserDTO {
+  id: string;
+  email: string;
+  name: string;
+}
+
+export interface ProjectMemberDTO {
+  id: string;
+  projectId: string;
+  userId: string;
+  role: ProjectRole;
+  user: ProjectMemberUserDTO;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectSummaryDTO {
+  id: string;
+  name: string;
+  slug: string;
+  description: string | null;
+  defaultBranch: string;
+  ownerId: string;
+  currentUserRole: ProjectRole;
+  memberCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectDetailDTO {
+  id: string;
+  name: string;
+  slug: string;
+  description: string | null;
+  defaultBranch: string;
+  ownerId: string;
+  currentUserRole: ProjectRole;
+  members: ProjectMemberDTO[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PaginatedProjectsResponse {
+  items: ProjectSummaryDTO[];
+  pagination: PaginationMeta;
+}
+
+export interface ArchiveProjectResponse {
+  id: string;
+  slug: string;
+  archivedAt: string;
+  message: string;
+}

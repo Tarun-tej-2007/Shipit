@@ -1,0 +1,35 @@
+{
+  "name": "shipit",
+  "version": "0.1.0",
+  "private": true,
+  "description": "ShipIt — Developer-focused deployment platform",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n api,web -c cyan,magenta \"npm run dev:api\" \"npm run dev:web\"",
+    "dev:api": "npm run dev --workspace=@shipit/api",
+    "dev:web": "npm run dev --workspace=@shipit/web",
+    "build": "npm run build --workspace=@shipit/shared && npm run build --workspace=@shipit/api && npm run build --workspace=@shipit/web",
+    "typecheck": "npm run typecheck --workspace=@shipit/shared && npm run typecheck --workspace=@shipit/api && npm run typecheck --workspace=@shipit/web",
+    "lint": "eslint .",
+    "test": "npm run test --workspace=@shipit/api",
+    "db:generate": "npm run db:generate --workspace=@shipit/api",
+    "db:migrate": "npm run db:migrate --workspace=@shipit/api",
+    "db:migrate:deploy": "npm run db:migrate:deploy --workspace=@shipit/api",
+    "db:studio": "npm run db:studio --workspace=@shipit/api"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.22.0",
+    "concurrently": "^9.1.2",
+    "eslint": "^9.22.0",
+    "globals": "^16.0.0",
+    "typescript": "^5.8.2",
+    "typescript-eslint": "^8.26.1"
+  },
+  "engines": {
+    "node": ">=20.0.0",
+    "npm": ">=10.0.0"
+  }
+}

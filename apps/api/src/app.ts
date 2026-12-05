@@ -3,13 +3,18 @@ import cors from 'cors';
 import express, { type Express } from 'express';
 import helmet from 'helmet';
 import { corsOptions } from './config/cors.js';
+import type { GitHubInstallationService } from './integrations/github/index.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { requestIdMiddleware } from './middleware/requestId.js';
 import { requestLoggerMiddleware } from './middleware/requestLogger.js';
-import { v1Router } from './routes/index.js';
+import { createV1Router } from './routes/index.js';
 import { projectRouter } from './routes/project.routes.js';
 
-export function createApp(): Express {
+export interface CreateAppOptions {
+  readonly gitHubInstallationService?: GitHubInstallationService;
+}
+
+export function createApp(options: CreateAppOptions = {}): Express {
   const app = express();
 
   app.set('trust proxy', 1);
@@ -22,7 +27,12 @@ export function createApp(): Express {
   app.use(express.json({ limit: '1mb' }));
   app.use(cookieParser());
 
-  app.use('/api/v1', v1Router);
+  app.use(
+    '/api/v1',
+    createV1Router({
+      gitHubInstallationService: options.gitHubInstallationService,
+    }),
+  );
   app.use('/api/projects', projectRouter);
 
   app.use(notFoundHandler);

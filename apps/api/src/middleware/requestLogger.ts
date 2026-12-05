@@ -1,6 +1,13 @@
 import type { NextFunction, Request, Response } from 'express';
 import { logger } from '../config/logger.js';
 
+const SENSITIVE_QUERY_PARAM_PATTERN =
+  /([?&](?:code|state|token|access_token|refresh_token|client_secret|secret)=)[^&]*/gi;
+
+export function sanitizeLoggedUrl(originalUrl: string): string {
+  return originalUrl.replace(SENSITIVE_QUERY_PARAM_PATTERN, '$1[REDACTED]');
+}
+
 export function requestLoggerMiddleware(req: Request, res: Response, next: NextFunction): void {
   const startedAt = process.hrtime.bigint();
 
@@ -11,7 +18,7 @@ export function requestLoggerMiddleware(req: Request, res: Response, next: NextF
     const logPayload = {
       requestId: req.requestId,
       method: req.method,
-      path: req.originalUrl,
+      path: sanitizeLoggedUrl(req.originalUrl),
       statusCode: res.statusCode,
       durationMs: Math.round(durationMs * 100) / 100,
       userId: req.auth?.userId,

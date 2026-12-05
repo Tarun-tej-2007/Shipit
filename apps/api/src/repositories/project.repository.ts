@@ -160,12 +160,15 @@ export const projectRepository = {
     data: UpdateProjectRepoParams,
   ): Promise<ProjectWithMembers | null> {
     return prisma.$transaction(async (tx) => {
-      const existing = await tx.project.findFirst({
-        where: { id: projectId, archivedAt: null },
-        select: { id: true },
-      });
+      const locked = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id
+        FROM projects
+        WHERE id = ${projectId}::uuid
+          AND archived_at IS NULL
+        FOR UPDATE
+      `;
 
-      if (!existing) {
+      if (locked.length === 0) {
         return null;
       }
 
@@ -191,12 +194,15 @@ export const projectRepository = {
     projectId: string,
   ): Promise<{ id: string; slug: string; archivedAt: Date } | null> {
     return prisma.$transaction(async (tx) => {
-      const existing = await tx.project.findFirst({
-        where: { id: projectId, archivedAt: null },
-        select: { id: true, slug: true },
-      });
+      const locked = await tx.$queryRaw<Array<{ id: string; slug: string }>>`
+        SELECT id, slug
+        FROM projects
+        WHERE id = ${projectId}::uuid
+          AND archived_at IS NULL
+        FOR UPDATE
+      `;
 
-      if (!existing) {
+      if (locked.length === 0) {
         return null;
       }
 

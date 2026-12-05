@@ -116,3 +116,34 @@ export interface ArchiveProjectResponse {
   archivedAt: string;
   message: string;
 }
+
+export interface GitHubStatusDTO {
+  configured: boolean;
+  appName: string | null;
+}
+
+export interface GitHubInstallInitiationDTO {
+  redirectUrl: string;
+  expiresAt: string;
+}
+
+export interface GitHubVerifiedUserDTO {
+  id: number;
+  login: string;
+  avatarUrl: string | null;
+}
+
+export interface GitHubVerifiedInstallationDTO {
+  id: number;
+  accountLogin: string;
+  accountType: 'User' | 'Organization';
+  repositorySelection: string;
+}
+
+export interface GitHubVerifiedConnectionDTO {
+  connected: true;
+  shipitUserId: string;
+  setupAction: string | null;
+  githubUser: GitHubVerifiedUserDTO;
+  installation: GitHubVerifiedInstallationDTO;
+}

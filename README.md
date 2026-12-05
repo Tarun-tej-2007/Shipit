@@ -92,6 +92,10 @@ Key variables:
 - `BCRYPT_SALT_ROUNDS`: bcrypt cost factor (default `12`)
 - `VITE_API_URL`: Frontend API base URL (default `http://localhost:4000/api/v1`)
 
+### Optional GitHub App Configuration (Phase 2.2.1)
+
+GitHub App integration is **optional during local development**—leave all `GITHUB_APP_*` variables unset to run ShipIt without GitHub integration. To enable it, configure all 7 backend-only variables (`GITHUB_APP_ID`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_APP_NAME`, `GITHUB_APP_WEBHOOK_SECRET`, `GITHUB_APP_CALLBACK_URL`). Never expose GitHub secrets to the frontend (`VITE_*`). See [docs/github-app.md](docs/github-app.md) for setup instructions.
+
 ---
 
 ## Database Setup & Migrations

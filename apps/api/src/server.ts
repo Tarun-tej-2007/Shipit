@@ -2,6 +2,7 @@ import { createApp } from './app.js';
 import { env } from './config/env.js';
 import { logger } from './config/logger.js';
 import { disconnectPrisma, prisma } from './repositories/prisma.js';
+import { disconnectRedis } from './repositories/redis.js';
 
 async function bootstrap(): Promise<void> {
   await prisma.$connect();
@@ -29,13 +30,13 @@ async function bootstrap(): Promise<void> {
         logger.error({ err: closeErr }, 'Error while closing HTTP server');
       }
 
-      void disconnectPrisma()
+      void Promise.all([disconnectPrisma(), disconnectRedis()])
         .then(() => {
-          logger.info('Disconnected from PostgreSQL');
+          logger.info('Disconnected from PostgreSQL and Redis');
           process.exit(closeErr ? 1 : 0);
         })
-        .catch((dbErr: unknown) => {
-          logger.error({ err: dbErr }, 'Error while disconnecting Prisma');
+        .catch((cleanupErr: unknown) => {
+          logger.error({ err: cleanupErr }, 'Error during datastore disconnect');
           process.exit(1);
         });
     });

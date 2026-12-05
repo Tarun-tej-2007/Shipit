@@ -11,9 +11,14 @@ build/
 
 # Environment files
 .env
+.env.*
 .env.local
 .env.*.local
 !.env.example
+
+# Private keys & certificates
+*.pem
+*.key
 
 # Logs
 logs/

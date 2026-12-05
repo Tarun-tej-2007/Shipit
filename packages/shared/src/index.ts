@@ -43,4 +43,9 @@ export type {
   ProjectDetailDTO,
   PaginatedProjectsResponse,
   ArchiveProjectResponse,
+  GitHubStatusDTO,
+  GitHubInstallInitiationDTO,
+  GitHubVerifiedUserDTO,
+  GitHubVerifiedInstallationDTO,
+  GitHubVerifiedConnectionDTO,
 } from './types/api.js';

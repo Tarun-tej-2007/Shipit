@@ -79,6 +79,24 @@ export class GitHubInstallationOwnershipError extends GitHubIntegrationError {
   }
 }
 
+export class GitHubInstallationConflictError extends GitHubIntegrationError {
+  constructor(
+    message = 'This GitHub installation is already connected to another ShipIt account',
+    code = 'GITHUB_INSTALLATION_OWNERSHIP_CONFLICT',
+  ) {
+    super(message, 409, code);
+  }
+}
+
+export class GitHubInstallationPersistenceError extends GitHubIntegrationError {
+  constructor(
+    message = 'Failed to persist verified GitHub installation',
+    code = 'GITHUB_INSTALLATION_PERSISTENCE_FAILED',
+  ) {
+    super(message, 500, code);
+  }
+}
+
 export class GitHubApiError extends GitHubIntegrationError {
   public readonly upstreamStatus: number;
 

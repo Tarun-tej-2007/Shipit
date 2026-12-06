@@ -14,6 +14,159 @@ export interface FetchGitHubApiClientOptions {
 const DEFAULT_GITHUB_API_BASE_URL = 'https://api.github.com';
 const DEFAULT_TIMEOUT_MS = 10_000;
 const GITHUB_API_VERSION = '2022-11-28';
+const EXACT_JSON_INTEGER_PATTERN = /^-?(?:0|[1-9][0-9]*)$/;
+
+interface JsonReviverContext {
+  readonly source?: string;
+}
+
+export class GitHubLosslessJsonError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'GitHubLosslessJsonError';
+  }
+}
+
+export interface ParseLosslessGitHubJsonOptions {
+  /**
+   * Optional JSON.parse implementation override (e.g., to simulate Node 20
+   * runtimes where the third reviver `context` argument is unavailable).
+   */
+  readonly jsonParse?: typeof JSON.parse;
+  /**
+   * Enables RFC 8259 lexical integer recovery when `context.source` is
+   * unavailable (default: true). Disable to assert fail-closed reviver behavior.
+   */
+  readonly allowLexicalFallback?: boolean;
+}
+
+function isUnsafeJavaScriptInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && !Number.isSafeInteger(value);
+}
+
+function isJsonNumberChar(ch: string): boolean {
+  return (
+    (ch >= '0' && ch <= '9') ||
+    ch === '-' ||
+    ch === '+' ||
+    ch === '.' ||
+    ch === 'e' ||
+    ch === 'E'
+  );
+}
+
+function rewriteUnsafeJsonIntegersToStrings(rawText: string): string {
+  const chunks: string[] = [];
+  let sliceStart = 0;
+  let i = 0;
+
+  while (i < rawText.length) {
+    const ch = rawText.charAt(i);
+
+    if (ch === '"') {
+      i += 1;
+      while (i < rawText.length) {
+        const inner = rawText.charAt(i);
+        if (inner === '\\') {
+          i += 2;
+          continue;
+        }
+        i += 1;
+        if (inner === '"') {
+          break;
+        }
+      }
+      continue;
+    }
+
+    if (ch === '-' || (ch >= '0' && ch <= '9')) {
+      const tokenStart = i;
+      i += 1;
+      while (i < rawText.length && isJsonNumberChar(rawText.charAt(i))) {
+        i += 1;
+      }
+
+      const token = rawText.slice(tokenStart, i);
+      if (EXACT_JSON_INTEGER_PATTERN.test(token) && !Number.isSafeInteger(Number(token))) {
+        if (tokenStart > sliceStart) {
+          chunks.push(rawText.slice(sliceStart, tokenStart));
+        }
+        chunks.push(`"${token}"`);
+        sliceStart = i;
+      }
+      continue;
+    }
+
+    i += 1;
+  }
+
+  if (sliceStart === 0) {
+    return rawText;
+  }
+
+  chunks.push(rawText.slice(sliceStart));
+  return chunks.join('');
+}
+
+/**
+ * Parses GitHub JSON responses without silently rounding integers outside JavaScript's
+ * IEEE-754 safe integer range. Uses ES2024 `JSON.parse` `context.source` when available
+ * (Node >=21) and falls back to strict lexical integer recovery on Node 20, failing closed
+ * if exact integer digits cannot be recovered.
+ */
+export function parseLosslessGitHubJson(
+  rawText: string,
+  options: ParseLosslessGitHubJsonOptions = {},
+): unknown {
+  const jsonParseImpl = options.jsonParse ?? JSON.parse;
+  const allowLexicalFallback = options.allowLexicalFallback ?? true;
+  let missingSourceContext = false;
+
+  const reviver = (_key: string, value: unknown, context?: JsonReviverContext): unknown => {
+    if (!isUnsafeJavaScriptInteger(value)) {
+      return value;
+    }
+
+    if (context === undefined || typeof context.source !== 'string') {
+      missingSourceContext = true;
+      throw new GitHubLosslessJsonError(
+        'Cannot losslessly parse unsafe JSON integer because JSON.parse source context is unavailable',
+      );
+    }
+
+    if (!EXACT_JSON_INTEGER_PATTERN.test(context.source)) {
+      throw new GitHubLosslessJsonError(
+        'Cannot losslessly recover exact integer precision from non-integer JSON number token',
+      );
+    }
+
+    return context.source;
+  };
+
+  try {
+    return jsonParseImpl(rawText, reviver);
+  } catch (error) {
+    if (!(error instanceof GitHubLosslessJsonError) || !missingSourceContext || !allowLexicalFallback) {
+      throw error;
+    }
+  }
+
+  // Validate strict RFC 8259 JSON syntax before lexical integer quoting on pre-ES2024 runtimes
+  jsonParseImpl(rawText);
+  const rewritten = rewriteUnsafeJsonIntegersToStrings(rawText);
+
+  const failClosedReviver = (_key: string, value: unknown): unknown => {
+    if (isUnsafeJavaScriptInteger(value)) {
+      throw new GitHubLosslessJsonError(
+        'Cannot losslessly recover exact integer precision for unsafe JSON number without integer source digits',
+      );
+    }
+
+    return value;
+  };
+
+  return jsonParseImpl(rewritten, failClosedReviver);
+}
 
 export class FetchGitHubApiClient implements GitHubApiClient {
   private readonly baseUrl: string;
@@ -75,8 +228,16 @@ export class FetchGitHubApiClient implements GitHubApiClient {
     let parsedBody: unknown = null;
     if (rawText.length > 0) {
       try {
-        parsedBody = JSON.parse(rawText) as unknown;
-      } catch {
+        parsedBody = parseLosslessGitHubJson(rawText);
+      } catch (error) {
+        if (error instanceof GitHubLosslessJsonError) {
+          throw new GitHubApiError(
+            redactGitHubSecrets(error.message, [options.bearerToken]),
+            502,
+            502,
+            [options.bearerToken],
+          );
+        }
         parsedBody = rawText;
       }
     }

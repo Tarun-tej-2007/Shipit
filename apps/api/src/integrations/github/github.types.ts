@@ -37,12 +37,15 @@ export interface GitHubApiResponse<T> {
 }
 
 export interface GitHubInstallationRecord {
-  readonly id: number;
-  readonly appId?: number;
+  readonly id: bigint;
+  readonly appId?: bigint;
+  readonly accountId: bigint;
   readonly accountLogin: string;
   readonly accountType: 'User' | 'Organization';
   readonly repositorySelection: string;
   readonly targetType: string;
+  readonly permissions: Readonly<Record<string, string>>;
+  readonly suspendedAt: string | null;
 }
 
 export interface GitHubRepositorySummary {
@@ -54,7 +57,7 @@ export interface GitHubRepositorySummary {
 }
 
 export interface GitHubAuthenticatedUser {
-  readonly id: number;
+  readonly id: bigint;
   readonly login: string;
   readonly avatarUrl: string | null;
 }
@@ -83,8 +86,8 @@ export interface GitHubIdentityVerifier {
   getAuthenticatedUser(userAccessToken: string): Promise<GitHubAuthenticatedUser>;
   verifyInstallationOwnership(
     userAccessToken: string,
-    installationId: number,
-    expectedAppId?: number,
+    installationId: bigint,
+    expectedAppId?: number | bigint,
   ): Promise<GitHubInstallationRecord>;
 }
 

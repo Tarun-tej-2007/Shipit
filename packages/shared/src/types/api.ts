@@ -1,3 +1,8 @@
+import type {
+  GitHubAccountType,
+  GitHubInstallationStatus,
+} from '../schemas/github.schema.js';
+
 export type ProjectRole = 'OWNER' | 'ADMIN' | 'DEVELOPER' | 'VIEWER';
 
 export interface UserDTO {
@@ -128,13 +133,13 @@ export interface GitHubInstallInitiationDTO {
 }
 
 export interface GitHubVerifiedUserDTO {
-  id: number;
+  id: string;
   login: string;
   avatarUrl: string | null;
 }
 
 export interface GitHubVerifiedInstallationDTO {
-  id: number;
+  id: string;
   accountLogin: string;
   accountType: 'User' | 'Organization';
   repositorySelection: string;
@@ -146,4 +151,33 @@ export interface GitHubVerifiedConnectionDTO {
   setupAction: string | null;
   githubUser: GitHubVerifiedUserDTO;
   installation: GitHubVerifiedInstallationDTO;
+}
+
+export interface GitHubInstallationDTO {
+  id: string;
+  githubInstallationId: string;
+  appId: string;
+  accountId: string;
+  accountLogin: string;
+  accountType: GitHubAccountType;
+  targetType: string;
+  repositorySelection: string;
+  permissions: Record<string, string>;
+  status: GitHubInstallationStatus;
+  connectedByUserId: string;
+  connectedGithubUserId: string;
+  connectedGithubLogin: string;
+  suspendedAt: string | null;
+  disconnectedAt: string | null;
+  uninstalledAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectGitHubConnectionDTO {
+  projectId: string;
+  connected: boolean;
+  installation: GitHubInstallationDTO | null;
+  linkedByUserId: string | null;
+  linkedAt: string | null;
 }

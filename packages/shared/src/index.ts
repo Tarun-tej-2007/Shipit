@@ -26,6 +26,22 @@ export {
   type UpdateProjectMemberRoleInput,
 } from './schemas/project.schema.js';
 
+export {
+  GITHUB_ACCOUNT_TYPES,
+  GITHUB_INSTALLATION_STATUSES,
+  githubAccountTypeSchema,
+  githubInstallationStatusSchema,
+  githubNumericIdStringSchema,
+  githubInstallationIdParamSchema,
+  linkProjectGitHubInstallationSchema,
+  githubInstallationDtoSchema,
+  projectGitHubConnectionDtoSchema,
+  type GitHubAccountType,
+  type GitHubInstallationStatus,
+  type GitHubInstallationIdParam,
+  type LinkProjectGitHubInstallationInput,
+} from './schemas/github.schema.js';
+
 export type {
   ProjectRole,
   UserDTO,
@@ -48,4 +64,6 @@ export type {
   GitHubVerifiedUserDTO,
   GitHubVerifiedInstallationDTO,
   GitHubVerifiedConnectionDTO,
+  GitHubInstallationDTO,
+  ProjectGitHubConnectionDTO,
 } from './types/api.js';

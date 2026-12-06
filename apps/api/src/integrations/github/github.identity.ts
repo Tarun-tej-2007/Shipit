@@ -9,22 +9,63 @@ import type {
 
 const MAX_INSTALLATION_PAGES = 10;
 const INSTALLATIONS_PER_PAGE = 100;
+const MAX_POSTGRES_BIGINT = 9223372036854775807n;
+const POSITIVE_INTEGER_STRING_PATTERN = /^[1-9][0-9]*$/;
+
+function parseLosslessGitHubBigInt(val: unknown): bigint | null {
+  if (typeof val === 'bigint') {
+    return val >= 1n && val <= MAX_POSTGRES_BIGINT ? val : null;
+  }
+
+  if (typeof val === 'number') {
+    if (!Number.isSafeInteger(val) || val <= 0) {
+      return null;
+    }
+    return BigInt(val);
+  }
+
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!POSITIVE_INTEGER_STRING_PATTERN.test(trimmed)) {
+      return null;
+    }
+    const parsed = BigInt(trimmed);
+    return parsed <= MAX_POSTGRES_BIGINT ? parsed : null;
+  }
+
+  return null;
+}
+
+const githubPositiveBigIntSchema = z.unknown().transform((val, ctx): bigint => {
+  const parsed = parseLosslessGitHubBigInt(val);
+  if (parsed === null) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'GitHub ID must be a lossless positive 64-bit integer',
+    });
+    return z.NEVER;
+  }
+  return parsed;
+});
 
 const githubUserResponseSchema = z.object({
-  id: z.number().int().positive(),
+  id: githubPositiveBigIntSchema,
   login: z.string().min(1),
   avatar_url: z.string().url().nullable().optional(),
 });
 
 const githubInstallationItemSchema = z.object({
-  id: z.number().int().positive(),
-  app_id: z.number().int().positive().optional(),
+  id: githubPositiveBigIntSchema,
+  app_id: githubPositiveBigIntSchema.optional(),
   account: z.object({
+    id: githubPositiveBigIntSchema,
     login: z.string().min(1),
     type: z.enum(['User', 'Organization']),
   }),
-  repository_selection: z.string().default('selected'),
-  target_type: z.string().optional(),
+  repository_selection: z.string().min(1).default('selected'),
+  target_type: z.string().min(1).optional(),
+  permissions: z.record(z.string(), z.string()).optional().default({}),
+  suspended_at: z.string().datetime({ offset: true }).nullable().optional().default(null),
 });
 
 const githubUserInstallationsResponseSchema = z.object({
@@ -89,10 +130,13 @@ export class GitHubIdentityService implements GitHubIdentityVerifier {
         allInstallations.push({
           id: inst.id,
           appId: inst.app_id,
+          accountId: inst.account.id,
           accountLogin: inst.account.login,
           accountType: inst.account.type,
           repositorySelection: inst.repository_selection,
           targetType: inst.target_type ?? inst.account.type,
+          permissions: Object.freeze({ ...inst.permissions }),
+          suspendedAt: inst.suspended_at,
         });
       }
 
@@ -109,8 +153,8 @@ export class GitHubIdentityService implements GitHubIdentityVerifier {
 
   public async verifyInstallationOwnership(
     userAccessToken: string,
-    installationId: number,
-    expectedAppId?: number,
+    installationId: bigint,
+    expectedAppId?: number | bigint,
   ): Promise<GitHubInstallationRecord> {
     const installations = await this.listUserInstallations(userAccessToken);
     const matched = installations.find((item) => item.id === installationId);
@@ -122,15 +166,17 @@ export class GitHubIdentityService implements GitHubIdentityVerifier {
       );
     }
 
-    if (
-      expectedAppId !== undefined &&
-      matched.appId !== undefined &&
-      matched.appId !== expectedAppId
-    ) {
-      throw new GitHubInstallationOwnershipError(
-        'Specified installation does not belong to the configured ShipIt GitHub App',
-        'GITHUB_INSTALLATION_APP_MISMATCH',
-      );
+    if (expectedAppId !== undefined) {
+      const normalizedExpectedAppId = parseLosslessGitHubBigInt(expectedAppId);
+      if (
+        normalizedExpectedAppId === null ||
+        (matched.appId !== undefined && matched.appId !== normalizedExpectedAppId)
+      ) {
+        throw new GitHubInstallationOwnershipError(
+          'Specified installation does not belong to the configured ShipIt GitHub App',
+          'GITHUB_INSTALLATION_APP_MISMATCH',
+        );
+      }
     }
 
     return matched;

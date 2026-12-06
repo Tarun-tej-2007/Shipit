@@ -67,6 +67,9 @@ describe('GitHub App Installation Flow & Security (Phase 2.2.2)', () => {
 
   afterAll(async () => {
     if (createdUserIds.length > 0) {
+      await prisma.gitHubInstallation.deleteMany({
+        where: { connectedByUserId: { in: createdUserIds } },
+      });
       await prisma.user.deleteMany({ where: { id: { in: createdUserIds } } });
     }
   });
@@ -194,10 +197,12 @@ describe('GitHub App Installation Flow & Security (Phase 2.2.2)', () => {
       stateStore?: InMemoryOAuthStateStore | RedisOAuthStateStore;
       oauthFetch?: typeof fetch;
       apiFetch?: typeof fetch;
+      installationId?: number;
     } = {}) {
       const privateKey = options.privateKey ?? generateTestRsaKey();
       const githubEnv = buildTestGitHubEnv(privateKey);
       const stateStore = options.stateStore ?? new InMemoryOAuthStateStore(false);
+      const installationId = options.installationId ?? 778899;
 
       const defaultOAuthFetch: typeof fetch = vi.fn().mockImplementation(() =>
         Promise.resolve(
@@ -234,9 +239,9 @@ describe('GitHub App Installation Flow & Security (Phase 2.2.2)', () => {
                 total_count: 1,
                 installations: [
                   {
-                    id: 778899,
+                    id: installationId,
                     app_id: 445566,
-                    account: { login: 'octocat-org', type: 'Organization' },
+                    account: { id: 90001, login: 'octocat-org', type: 'Organization' },
                     repository_selection: 'selected',
                     target_type: 'Organization',
                   },
@@ -357,12 +362,12 @@ describe('GitHub App Installation Flow & Security (Phase 2.2.2)', () => {
         shipitUserId: user.id,
         setupAction: 'install',
         githubUser: {
-          id: 10101,
+          id: '10101',
           login: 'octocat-dev',
           avatarUrl: 'https://avatars.githubusercontent.com/u/10101?v=4',
         },
         installation: {
-          id: 778899,
+          id: '778899',
           accountLogin: 'octocat-org',
           accountType: 'Organization',
           repositorySelection: 'selected',
@@ -386,12 +391,12 @@ describe('GitHub App Installation Flow & Security (Phase 2.2.2)', () => {
 
     it('redirects HTML browser clients only to fixed frontend /settings URL (no open redirect)', async () => {
       const user = await registerUser('html-redirect');
-      const { app, stateStore } = buildMockedFlow();
+      const { app, stateStore } = buildMockedFlow({ installationId: 778900 });
       const { state } = await stateStore.createState(user.id);
 
       const res = await request(app)
         .get(
-          `/api/v1/github/callback?code=oauth_code&state=${encodeURIComponent(state)}&installation_id=778899`,
+          `/api/v1/github/callback?code=oauth_code&state=${encodeURIComponent(state)}&installation_id=778900`,
         )
         .set('Accept', 'text/html,application/xhtml+xml');
 
@@ -401,7 +406,7 @@ describe('GitHub App Installation Flow & Security (Phase 2.2.2)', () => {
       expect(location.startsWith('http://localhost:5173/settings?')).toBe(true);
       const redirectUrl = new URL(location);
       expect(redirectUrl.searchParams.get('github')).toBe('connected');
-      expect(redirectUrl.searchParams.get('installation_id')).toBe('778899');
+      expect(redirectUrl.searchParams.get('installation_id')).toBe('778900');
       expect(redirectUrl.searchParams.get('github_login')).toBe('octocat-dev');
     });
 
@@ -419,15 +424,18 @@ describe('GitHub App Installation Flow & Security (Phase 2.2.2)', () => {
         ),
       );
 
-      const { app, stateStore } = buildMockedFlow({ oauthFetch: oauthFetchSpy });
+      const { app, stateStore } = buildMockedFlow({
+        oauthFetch: oauthFetchSpy,
+        installationId: 778901,
+      });
       const { state } = await stateStore.createState(user.id);
 
       const [res1, res2] = await Promise.all([
         request(app).get(
-          `/api/v1/github/callback?code=oauth_code_1&state=${encodeURIComponent(state)}&installation_id=778899`,
+          `/api/v1/github/callback?code=oauth_code_1&state=${encodeURIComponent(state)}&installation_id=778901`,
         ),
         request(app).get(
-          `/api/v1/github/callback?code=oauth_code_1&state=${encodeURIComponent(state)}&installation_id=778899`,
+          `/api/v1/github/callback?code=oauth_code_1&state=${encodeURIComponent(state)}&installation_id=778901`,
         ),
       ]);
 
@@ -471,7 +479,7 @@ describe('GitHub App Installation Flow & Security (Phase 2.2.2)', () => {
                 {
                   id: 111222, // Attacker only owns 111222, NOT 999999
                   app_id: 445566,
-                  account: { login: 'attacker-gh', type: 'User' },
+                  account: { id: 90002, login: 'attacker-gh', type: 'User' },
                   repository_selection: 'all',
                 },
               ],
@@ -580,6 +588,80 @@ describe('GitHub App Installation Flow & Security (Phase 2.2.2)', () => {
       expect(sanitizedUrl).not.toContain(state2);
       expect(sanitizedUrl).toContain('code=[REDACTED]');
       expect(sanitizedUrl).toContain('state=[REDACTED]');
+    });
+
+    it('preserves >53-bit GitHub numeric IDs end-to-end across HTTP JSON parsing, callback query, and DTO output', async () => {
+      const user = await registerUser('precision64');
+      const privateKey = generateTestRsaKey();
+      const githubEnv = buildTestGitHubEnv(privateKey);
+      if (!githubEnv.enabled || !githubEnv.config) {
+        throw new Error('Expected test GitHub env to be enabled');
+      }
+
+      const largeUserId = '9007199254740993'; // Number.MAX_SAFE_INTEGER + 2 (JSON.parse would round to ...992)
+      const largeInstallationId = '9007199254740999'; // JSON.parse would round to ...1000
+      const maxSafeAccountId = String(Number.MAX_SAFE_INTEGER); // 9007199254740991
+
+      const oauthFetchFn: typeof fetch = vi.fn().mockImplementation(() =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              access_token: 'ghu_precisionToken123456',
+              token_type: 'bearer',
+              scope: '',
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          ),
+        ),
+      );
+
+      const rawApiFetchFn = vi.fn<typeof fetch>((input) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url.endsWith('/user')) {
+          return Promise.resolve(
+            new Response(
+              `{"id":${largeUserId},"login":"precision-octocat","avatar_url":null}`,
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            ),
+          );
+        }
+        if (url.includes('/user/installations')) {
+          return Promise.resolve(
+            new Response(
+              `{"total_count":1,"installations":[{"id":${largeInstallationId},"app_id":${githubEnv.config.appId},"account":{"id":${maxSafeAccountId},"login":"precision-org","type":"Organization"},"repository_selection":"selected"}]}`,
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            ),
+          );
+        }
+        return Promise.resolve(new Response('Not Found', { status: 404 }));
+      });
+
+      const stateStore = new InMemoryOAuthStateStore(false);
+      const integration = createGitHubIntegration(githubEnv, {
+        stateStore,
+        oauthProvider: new GitHubOAuthService(githubEnv.config, { fetchFn: oauthFetchFn }),
+        apiClient: new FetchGitHubApiClient({ fetchFn: rawApiFetchFn }),
+      });
+      const app = createApp({ gitHubInstallationService: integration.installationService });
+
+      const { state } = await stateStore.createState(user.id);
+      const res = await request(app).get(
+        `/api/v1/github/callback?code=oauth_precision&state=${encodeURIComponent(state)}&installation_id=${largeInstallationId}&setup_action=install`,
+      );
+
+      expect(res.status).toBe(200);
+      const body = res.body as ApiSuccessResponse<GitHubVerifiedConnectionDTO>;
+      expect(body.data.githubUser.id).toBe(largeUserId);
+      expect(body.data.installation.id).toBe(largeInstallationId);
+      expect(typeof body.data.githubUser.id).toBe('string');
+      expect(typeof body.data.installation.id).toBe('string');
+
+      // Overflow past signed 64-bit PostgreSQL BIGINT is rejected cleanly
+      const { state: overflowState } = await stateStore.createState(user.id);
+      const overflowRes = await request(app).get(
+        `/api/v1/github/callback?code=oauth_overflow&state=${encodeURIComponent(overflowState)}&installation_id=9223372036854775808`,
+      );
+      expect(overflowRes.status).toBe(400);
     });
   });
 

@@ -1,5 +1,11 @@
 import type { GitHubVerifiedConnectionDTO } from '@shipit/shared';
 import {
+  gitHubInstallationRepository,
+  type GitHubInstallationRepository,
+} from '../../repositories/githubInstallation.repository.js';
+import { AppError } from '../../utils/errors.js';
+import {
+  GitHubInstallationPersistenceError,
   GitHubNotConfiguredError,
   GitHubOAuthDeniedError,
   GitHubOAuthStateError,
@@ -30,7 +36,7 @@ export type GitHubCallbackInput =
       readonly outcome: 'authorized';
       readonly code: string;
       readonly state: string;
-      readonly installationId: number;
+      readonly installationId: bigint;
       readonly setupAction?: string;
     };
 
@@ -40,6 +46,7 @@ export class GitHubInstallationService implements GitHubInstallationManager {
   private readonly stateStore: GitHubOAuthStateStore;
   private readonly oauthProvider: GitHubOAuthProvider;
   private readonly identityVerifier: GitHubIdentityVerifier;
+  private readonly installationRepository: GitHubInstallationRepository;
 
   constructor(
     authProvider: GitHubAppAuthProvider,
@@ -47,12 +54,14 @@ export class GitHubInstallationService implements GitHubInstallationManager {
     stateStore: GitHubOAuthStateStore,
     oauthProvider: GitHubOAuthProvider,
     identityVerifier: GitHubIdentityVerifier,
+    installationRepository: GitHubInstallationRepository = gitHubInstallationRepository,
   ) {
     this.authProvider = authProvider;
     this.apiClient = apiClient;
     this.stateStore = stateStore;
     this.oauthProvider = oauthProvider;
     this.identityVerifier = identityVerifier;
+    this.installationRepository = installationRepository;
   }
 
   public getStatus(): GitHubIntegrationStatus {
@@ -121,17 +130,44 @@ export class GitHubInstallationService implements GitHubInstallationManager {
       metadata.appId,
     );
 
+    try {
+      await this.installationRepository.upsertVerifiedInstallation({
+        githubInstallationId: verifiedInstallation.id,
+        appId: verifiedInstallation.appId ?? BigInt(metadata.appId),
+        accountId: verifiedInstallation.accountId,
+        accountLogin: verifiedInstallation.accountLogin,
+        accountType: verifiedInstallation.accountType === 'Organization' ? 'ORGANIZATION' : 'USER',
+        targetType: verifiedInstallation.targetType,
+        repositorySelection: verifiedInstallation.repositorySelection,
+        permissions: verifiedInstallation.permissions,
+        connectedByUserId: consumedState.userId,
+        connectedGithubUserId: githubUser.id,
+        connectedGithubLogin: githubUser.login,
+        suspendedAt: verifiedInstallation.suspendedAt
+          ? new Date(verifiedInstallation.suspendedAt)
+          : null,
+      });
+    } catch (error) {
+      if (error instanceof AppError) {
+        throw error;
+      }
+
+      throw new GitHubInstallationPersistenceError(
+        'Failed to persist verified GitHub installation',
+      );
+    }
+
     return {
       connected: true,
       shipitUserId: consumedState.userId,
       setupAction: input.setupAction ?? null,
       githubUser: {
-        id: githubUser.id,
+        id: githubUser.id.toString(),
         login: githubUser.login,
         avatarUrl: githubUser.avatarUrl,
       },
       installation: {
-        id: verifiedInstallation.id,
+        id: verifiedInstallation.id.toString(),
         accountLogin: verifiedInstallation.accountLogin,
         accountType: verifiedInstallation.accountType,
         repositorySelection: verifiedInstallation.repositorySelection,

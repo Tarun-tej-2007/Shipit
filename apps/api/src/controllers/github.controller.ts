@@ -1,8 +1,9 @@
-import type {
-  ApiSuccessResponse,
-  GitHubInstallInitiationDTO,
-  GitHubStatusDTO,
-  GitHubVerifiedConnectionDTO,
+import {
+  type ApiSuccessResponse,
+  type GitHubInstallInitiationDTO,
+  type GitHubStatusDTO,
+  type GitHubVerifiedConnectionDTO,
+  githubNumericIdStringSchema,
 } from '@shipit/shared';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
@@ -36,10 +37,7 @@ const callbackDeniedQuerySchema = z.object({
 const callbackAuthorizedQuerySchema = z.object({
   code: z.string().trim().min(1, 'Authorization code is required').max(512),
   state: z.string().trim().min(32, 'Invalid OAuth state').max(512),
-  installation_id: z.coerce
-    .number({ invalid_type_error: 'installation_id must be a positive integer' })
-    .int('installation_id must be an integer')
-    .positive('installation_id must be a positive integer'),
+  installation_id: githubNumericIdStringSchema.transform((value) => BigInt(value)),
   setup_action: z.string().trim().min(1).max(64).optional(),
 });
 

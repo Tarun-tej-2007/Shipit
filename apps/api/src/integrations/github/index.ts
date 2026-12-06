@@ -7,14 +7,26 @@ import {
   normalizePrivateKey,
   parseGitHubEnv,
 } from '../../config/github.js';
+import {
+  gitHubInstallationRepository,
+  type GitHubInstallationRepository,
+} from '../../repositories/githubInstallation.repository.js';
 import { getRedisClient } from '../../repositories/redis.js';
 import { GitHubAppAuthService } from './github.auth.js';
-import { FetchGitHubApiClient, type FetchGitHubApiClientOptions } from './github.client.js';
+import {
+  FetchGitHubApiClient,
+  type FetchGitHubApiClientOptions,
+  GitHubLosslessJsonError,
+  type ParseLosslessGitHubJsonOptions,
+  parseLosslessGitHubJson,
+} from './github.client.js';
 import {
   GitHubApiError,
   GitHubAuthenticationError,
   GitHubConfigurationError,
+  GitHubInstallationConflictError,
   GitHubInstallationOwnershipError,
+  GitHubInstallationPersistenceError,
   GitHubIntegrationError,
   GitHubNotConfiguredError,
   GitHubOAuthDeniedError,
@@ -62,6 +74,7 @@ export interface GitHubIntegrationModule {
   readonly oauthProvider: GitHubOAuthProvider;
   readonly identityVerifier: GitHubIdentityVerifier;
   readonly stateStore: GitHubOAuthStateStore;
+  readonly installationRepository: GitHubInstallationRepository;
   readonly installationService: GitHubInstallationService;
 }
 
@@ -72,6 +85,7 @@ export interface CreateGitHubIntegrationDeps {
   readonly oauthOptions?: GitHubOAuthServiceOptions;
   readonly identityVerifier?: GitHubIdentityVerifier;
   readonly stateStore?: GitHubOAuthStateStore;
+  readonly installationRepository?: GitHubInstallationRepository;
 }
 
 function createDefaultStateStore(): GitHubOAuthStateStore {
@@ -93,12 +107,14 @@ export function createGitHubIntegration(
     deps.oauthProvider ?? new GitHubOAuthService(githubEnv.config, deps.oauthOptions);
   const identityVerifier = deps.identityVerifier ?? new GitHubIdentityService(apiClient);
   const stateStore = deps.stateStore ?? createDefaultStateStore();
+  const installationRepository = deps.installationRepository ?? gitHubInstallationRepository;
   const installationService = new GitHubInstallationService(
     authProvider,
     apiClient,
     stateStore,
     oauthProvider,
     identityVerifier,
+    installationRepository,
   );
 
   return Object.freeze({
@@ -108,6 +124,7 @@ export function createGitHubIntegration(
     oauthProvider,
     identityVerifier,
     stateStore,
+    installationRepository,
     installationService,
   });
 }
@@ -121,6 +138,8 @@ export {
   parseGitHubEnv,
   GitHubAppAuthService,
   FetchGitHubApiClient,
+  GitHubLosslessJsonError,
+  parseLosslessGitHubJson,
   GitHubOAuthService,
   GitHubIdentityService,
   GitHubInstallationService,
@@ -134,6 +153,8 @@ export {
   GitHubOAuthDeniedError,
   GitHubOAuthExchangeError,
   GitHubInstallationOwnershipError,
+  GitHubInstallationConflictError,
+  GitHubInstallationPersistenceError,
   GitHubApiError,
   redactGitHubSecrets,
 };
@@ -160,8 +181,10 @@ export type {
   GitHubOAuthStatePayload,
   CreatedGitHubOAuthState,
   GitHubOAuthStateStore,
+  GitHubInstallationRepository,
   InitiateInstallationResult,
   GitHubCallbackInput,
   FetchGitHubApiClientOptions,
+  ParseLosslessGitHubJsonOptions,
   GitHubOAuthServiceOptions,
 };

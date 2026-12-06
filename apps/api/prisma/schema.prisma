@@ -14,6 +14,18 @@ enum ProjectRole {
   VIEWER
 }
 
+enum GitHubAccountType {
+  USER
+  ORGANIZATION
+}
+
+enum GitHubInstallationStatus {
+  ACTIVE
+  SUSPENDED
+  DISCONNECTED
+  UNINSTALLED
+}
+
 model User {
   id           String   @id @default(uuid()) @db.Uuid
   email        String   @unique
@@ -23,9 +35,11 @@ model User {
   createdAt    DateTime @default(now()) @map("created_at")
   updatedAt    DateTime @updatedAt @map("updated_at")
 
-  refreshTokens      RefreshToken[]
-  ownedProjects      Project[]       @relation("ProjectOwner")
-  projectMemberships ProjectMember[]
+  refreshTokens                    RefreshToken[]
+  ownedProjects                    Project[]                   @relation("ProjectOwner")
+  projectMemberships               ProjectMember[]
+  connectedGitHubInstallations     GitHubInstallation[]        @relation("ConnectedGitHubInstallations")
+  linkedProjectGitHubInstallations ProjectGitHubInstallation[] @relation("LinkedProjectGitHubInstallations")
 
   @@map("users")
 }
@@ -63,8 +77,9 @@ model Project {
   createdAt     DateTime  @default(now()) @map("created_at")
   updatedAt     DateTime  @updatedAt @map("updated_at")
 
-  owner   User            @relation("ProjectOwner", fields: [ownerId], references: [id], onDelete: Cascade)
-  members ProjectMember[]
+  owner                  User                       @relation("ProjectOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  members                ProjectMember[]
+  githubInstallationLink ProjectGitHubInstallation?
 
   @@index([ownerId])
   @@index([archivedAt])
@@ -87,4 +102,50 @@ model ProjectMember {
   @@index([projectId])
   @@index([userId])
   @@map("project_members")
+}
+
+model GitHubInstallation {
+  id                    String                   @id @default(uuid()) @db.Uuid
+  githubInstallationId  BigInt                   @unique @map("github_installation_id")
+  appId                 BigInt                   @map("app_id")
+  accountId             BigInt                   @map("account_id")
+  accountLogin          String                   @map("account_login")
+  accountType           GitHubAccountType        @map("account_type")
+  targetType            String                   @map("target_type")
+  repositorySelection   String                   @default("selected") @map("repository_selection")
+  permissions           Json                     @default("{}")
+  status                GitHubInstallationStatus @default(ACTIVE)
+  connectedByUserId     String                   @map("connected_by_user_id") @db.Uuid
+  connectedGithubUserId BigInt                   @map("connected_github_user_id")
+  connectedGithubLogin  String                   @map("connected_github_login")
+  suspendedAt           DateTime?                @map("suspended_at")
+  disconnectedAt        DateTime?                @map("disconnected_at")
+  uninstalledAt         DateTime?                @map("uninstalled_at")
+  createdAt             DateTime                 @default(now()) @map("created_at")
+  updatedAt             DateTime                 @updatedAt @map("updated_at")
+
+  connectedByUser User                        @relation("ConnectedGitHubInstallations", fields: [connectedByUserId], references: [id], onDelete: Restrict)
+  projectLinks    ProjectGitHubInstallation[]
+
+  @@index([connectedByUserId, status])
+  @@index([accountId])
+  @@index([status])
+  @@map("github_installations")
+}
+
+model ProjectGitHubInstallation {
+  id                   String   @id @default(uuid()) @db.Uuid
+  projectId            String   @unique @map("project_id") @db.Uuid
+  githubInstallationId String   @map("github_installation_id") @db.Uuid
+  linkedByUserId       String   @map("linked_by_user_id") @db.Uuid
+  createdAt            DateTime @default(now()) @map("created_at")
+  updatedAt            DateTime @updatedAt @map("updated_at")
+
+  project            Project            @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  githubInstallation GitHubInstallation @relation(fields: [githubInstallationId], references: [id], onDelete: Cascade)
+  linkedByUser       User               @relation("LinkedProjectGitHubInstallations", fields: [linkedByUserId], references: [id], onDelete: Restrict)
+
+  @@index([githubInstallationId])
+  @@index([linkedByUserId])
+  @@map("project_github_installations")
 }

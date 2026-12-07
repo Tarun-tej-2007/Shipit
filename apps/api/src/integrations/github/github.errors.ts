@@ -1,3 +1,4 @@
+import { logger } from '../../config/logger.js';
 import { AppError } from '../../utils/errors.js';
 
 const PEM_PRIVATE_KEY_PATTERN =
@@ -151,16 +152,170 @@ export class GitHubWebhookAppMismatchError extends GitHubIntegrationError {
   }
 }
 
+export class GitHubInstallationInactiveError extends GitHubIntegrationError {
+  constructor(
+    message = 'GitHub installation is not active',
+    code = 'GITHUB_INSTALLATION_NOT_ACTIVE',
+  ) {
+    super(message, 409, code);
+  }
+}
+
+export interface GitHubRateLimitHeaders {
+  readonly 'x-ratelimit-remaining'?: string;
+  readonly 'x-ratelimit-reset'?: string;
+  readonly 'retry-after'?: string;
+}
+
+const PRESERVED_RATE_LIMIT_HEADER_KEYS = [
+  'x-ratelimit-remaining',
+  'x-ratelimit-reset',
+  'retry-after',
+] as const;
+
+const RATE_LIMIT_MESSAGE_PATTERN = /(?:rate\s*limit|secondary\s+rate\s+limit|abuse)/i;
+const REJECTED_UPSTREAM_STATUSES = new Set([400, 401, 403, 404, 422]);
+
+/**
+ * Extracts only non-sensitive GitHub rate-limit headers from upstream response headers.
+ */
+export function extractGitHubRateLimitHeaders(
+  headers?: Readonly<Record<string, string>>,
+): Readonly<GitHubRateLimitHeaders> {
+  if (!headers) {
+    return Object.freeze({});
+  }
+
+  const normalized: Record<string, string> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    const trimmed = value.trim();
+    if (trimmed.length > 0) {
+      normalized[key.toLowerCase()] = trimmed;
+    }
+  }
+
+  const extracted: {
+    'x-ratelimit-remaining'?: string;
+    'x-ratelimit-reset'?: string;
+    'retry-after'?: string;
+  } = {};
+
+  for (const allowedKey of PRESERVED_RATE_LIMIT_HEADER_KEYS) {
+    const value = normalized[allowedKey];
+    if (value !== undefined) {
+      extracted[allowedKey] = value;
+    }
+  }
+
+  return Object.freeze(extracted);
+}
+
+export class GitHubRateLimitError extends GitHubIntegrationError {
+  constructor(
+    message = 'GitHub API rate limit exceeded; please retry shortly',
+    code = 'GITHUB_RATE_LIMITED',
+  ) {
+    super(message, 429, code);
+  }
+}
+
 export class GitHubApiError extends GitHubIntegrationError {
   public readonly upstreamStatus: number;
+  public readonly upstreamHeaders: Readonly<GitHubRateLimitHeaders>;
 
   constructor(
     message: string,
     upstreamStatus: number,
     statusCode = 502,
     secretsToRedact: readonly string[] = [],
+    upstreamHeaders?: Readonly<Record<string, string>>,
   ) {
     super(redactGitHubSecrets(message, secretsToRedact), statusCode, 'GITHUB_API_ERROR');
     this.upstreamStatus = upstreamStatus;
+    this.upstreamHeaders = extractGitHubRateLimitHeaders(upstreamHeaders);
   }
+}
+
+/**
+ * Determines whether an upstream `GitHubApiError` represents a primary or secondary rate limit.
+ */
+export function isGitHubRateLimitError(error: GitHubApiError): boolean {
+  if (error.upstreamStatus === 429) {
+    return true;
+  }
+
+  if (error.upstreamStatus !== 403) {
+    return false;
+  }
+
+  if (error.upstreamHeaders['x-ratelimit-remaining'] === '0') {
+    return true;
+  }
+
+  if (error.upstreamHeaders['retry-after'] !== undefined) {
+    return true;
+  }
+
+  return RATE_LIMIT_MESSAGE_PATTERN.test(error.message);
+}
+
+export function mapUpstreamGitHubError(params: {
+  readonly error: unknown;
+  readonly operation: string;
+  readonly installationId: bigint;
+  readonly rejectedMessage: string;
+  readonly failedMessage: string;
+  readonly secretsToRedact: readonly string[];
+}): GitHubRateLimitError | GitHubApiError {
+  const { error, operation, installationId, rejectedMessage, failedMessage, secretsToRedact } =
+    params;
+
+  if (error instanceof GitHubApiError) {
+    if (isGitHubRateLimitError(error)) {
+      logger.warn(
+        {
+          operation,
+          installationId: installationId.toString(),
+          upstreamStatus: error.upstreamStatus,
+          ...error.upstreamHeaders,
+        },
+        'GitHub upstream rate limit encountered',
+      );
+      return new GitHubRateLimitError();
+    }
+
+    const isRejected = REJECTED_UPSTREAM_STATUSES.has(error.upstreamStatus);
+    const safeMessage = isRejected ? rejectedMessage : failedMessage;
+
+    logger.warn(
+      {
+        operation,
+        installationId: installationId.toString(),
+        upstreamStatus: error.upstreamStatus,
+        category: isRejected ? 'upstream_rejected' : 'upstream_failed',
+        ...error.upstreamHeaders,
+      },
+      safeMessage,
+    );
+
+    return new GitHubApiError(
+      safeMessage,
+      error.upstreamStatus,
+      502,
+      secretsToRedact,
+      error.upstreamHeaders,
+    );
+  }
+
+  logger.warn(
+    {
+      operation,
+      installationId: installationId.toString(),
+      errorName: error instanceof Error ? error.name : 'UnknownError',
+      category: 'transport_or_unexpected',
+    },
+    failedMessage,
+  );
+
+  return new GitHubApiError(failedMessage, 502, 502, secretsToRedact);
 }

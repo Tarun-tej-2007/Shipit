@@ -5,6 +5,7 @@ import helmet from 'helmet';
 import { corsOptions } from './config/cors.js';
 import type {
   GitHubInstallationService,
+  GitHubRepositoryDiscoveryProvider,
   GitHubWebhookService,
 } from './integrations/github/index.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
@@ -18,6 +19,7 @@ const GITHUB_WEBHOOK_PATH = '/api/v1/github/webhooks';
 export interface CreateAppOptions {
   readonly gitHubInstallationService?: GitHubInstallationService;
   readonly gitHubWebhookService?: GitHubWebhookService;
+  readonly gitHubRepositoryDiscoveryService?: GitHubRepositoryDiscoveryProvider;
 }
 
 export function createApp(options: CreateAppOptions = {}): Express {
@@ -47,6 +49,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
     createV1Router({
       gitHubInstallationService: options.gitHubInstallationService,
       gitHubWebhookService: options.gitHubWebhookService,
+      gitHubRepositoryDiscoveryService: options.gitHubRepositoryDiscoveryService,
     }),
   );
   app.use('/api/projects', projectRouter);

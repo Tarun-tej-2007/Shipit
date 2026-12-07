@@ -1,3 +1,8 @@
+import type {
+  GitHubAccountType,
+  ListInstallationRepositoriesQuery,
+  PaginatedGitHubRepositoriesResponse,
+} from '@shipit/shared';
 import type { GitHubAppConfig, GitHubIntegrationEnv } from '../../config/github.js';
 
 export type { GitHubAppConfig, GitHubIntegrationEnv };
@@ -49,11 +54,25 @@ export interface GitHubInstallationRecord {
 }
 
 export interface GitHubRepositorySummary {
-  readonly id: number;
+  readonly id: bigint;
+  readonly nodeId: string | null;
   readonly name: string;
   readonly fullName: string;
-  readonly private: boolean;
+  readonly ownerLogin: string;
+  readonly ownerType: GitHubAccountType;
+  readonly description: string | null;
+  readonly isPrivate: boolean;
   readonly defaultBranch: string;
+  readonly htmlUrl: string;
+  readonly archived: boolean;
+  readonly disabled: boolean;
+}
+
+export interface GitHubInstallationAccessToken {
+  readonly token: string;
+  readonly expiresAt: Date;
+  readonly permissions: Readonly<Record<string, string>>;
+  readonly installationId: bigint;
 }
 
 export interface GitHubAuthenticatedUser {
@@ -94,4 +113,19 @@ export interface GitHubIdentityVerifier {
 export interface GitHubInstallationManager {
   getStatus(): GitHubIntegrationStatus;
   ensureConfigured(): GitHubAppMetadata;
+}
+
+export interface GitHubInstallationTokenProvider {
+  createInstallationToken(
+    shipitUserId: string,
+    installationId: bigint,
+  ): Promise<GitHubInstallationAccessToken>;
+}
+
+export interface GitHubRepositoryDiscoveryProvider {
+  listInstallationRepositories(
+    shipitUserId: string,
+    installationId: bigint,
+    query: ListInstallationRepositoriesQuery,
+  ): Promise<PaginatedGitHubRepositoriesResponse>;
 }

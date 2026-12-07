@@ -1,4 +1,9 @@
-import { GitHubApiError, redactGitHubSecrets } from './github.errors.js';
+import { logger } from '../../config/logger.js';
+import {
+  extractGitHubRateLimitHeaders,
+  GitHubApiError,
+  redactGitHubSecrets,
+} from './github.errors.js';
 import type {
   GitHubApiClient,
   GitHubApiResponse,
@@ -187,6 +192,7 @@ export class FetchGitHubApiClient implements GitHubApiClient {
 
   public async request<T>(options: GitHubRequestOptions): Promise<GitHubApiResponse<T>> {
     const normalizedPath = options.path.startsWith('/') ? options.path : `/${options.path}`;
+    const diagnosticPath = normalizedPath.split('?')[0] ?? normalizedPath;
     const url = `${this.baseUrl}${normalizedPath}`;
     const timeoutMs = options.timeoutMs ?? this.defaultTimeoutMs;
 
@@ -201,6 +207,9 @@ export class FetchGitHubApiClient implements GitHubApiClient {
       headers['Content-Type'] = 'application/json';
     }
 
+    const isTimeoutOrAbort = (error: unknown): boolean =>
+      error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+
     let response: Response;
     try {
       response = await this.fetchFn(url, {
@@ -210,9 +219,18 @@ export class FetchGitHubApiClient implements GitHubApiClient {
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (error) {
-      const reason = error instanceof Error ? error.message : 'Network error';
+      const timedOut = isTimeoutOrAbort(error);
+      logger.warn(
+        {
+          method: options.method,
+          path: diagnosticPath,
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+          timedOut,
+        },
+        'GitHub API transport error',
+      );
       throw new GitHubApiError(
-        `GitHub API request failed: ${reason}`,
+        timedOut ? 'GitHub API request timed out' : 'GitHub API network request failed',
         502,
         502,
         [options.bearerToken],
@@ -223,19 +241,53 @@ export class FetchGitHubApiClient implements GitHubApiClient {
     response.headers.forEach((value, key) => {
       responseHeaders[key.toLowerCase()] = value;
     });
+    const safeRateLimitHeaders = extractGitHubRateLimitHeaders(responseHeaders);
 
-    const rawText = await response.text();
+    let rawText: string;
+    try {
+      rawText = await response.text();
+    } catch (error) {
+      const timedOut = isTimeoutOrAbort(error);
+      logger.warn(
+        {
+          method: options.method,
+          path: diagnosticPath,
+          upstreamStatus: response.status,
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+          timedOut,
+          ...safeRateLimitHeaders,
+        },
+        'Failed to read GitHub API response stream',
+      );
+      throw new GitHubApiError(
+        timedOut ? 'GitHub API response timed out' : 'Failed to read GitHub API response body',
+        response.status >= 400 ? response.status : 502,
+        502,
+        [options.bearerToken],
+        safeRateLimitHeaders,
+      );
+    }
+
     let parsedBody: unknown = null;
     if (rawText.length > 0) {
       try {
         parsedBody = parseLosslessGitHubJson(rawText);
       } catch (error) {
         if (error instanceof GitHubLosslessJsonError) {
+          logger.warn(
+            {
+              method: options.method,
+              path: diagnosticPath,
+              upstreamStatus: response.status,
+            },
+            'Lossless JSON parsing failed for GitHub API response',
+          );
           throw new GitHubApiError(
-            redactGitHubSecrets(error.message, [options.bearerToken]),
+            'Failed to parse GitHub API response losslessly',
             502,
             502,
             [options.bearerToken],
+            safeRateLimitHeaders,
           );
         }
         parsedBody = rawText;
@@ -256,6 +308,7 @@ export class FetchGitHubApiClient implements GitHubApiClient {
         response.status,
         response.status >= 500 ? 502 : response.status,
         [options.bearerToken],
+        safeRateLimitHeaders,
       );
     }
 

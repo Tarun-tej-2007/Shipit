@@ -190,3 +190,31 @@ export interface GitHubWebhookAckDTO {
   status: 'processed' | 'ignored' | 'deduplicated';
   reason?: string;
 }
+
+export interface GitHubRepositoryDTO {
+  id: string;
+  nodeId: string | null;
+  name: string;
+  fullName: string;
+  ownerLogin: string;
+  ownerType: GitHubAccountType;
+  description: string | null;
+  isPrivate: boolean;
+  defaultBranch: string;
+  htmlUrl: string;
+  archived: boolean;
+  disabled: boolean;
+}
+
+export interface GitHubDiscoveryTruncationMeta {
+  truncated: boolean;
+  maxPages: number;
+  fetchedPages: number;
+  upstreamTotalCount: number;
+}
+
+export interface PaginatedGitHubRepositoriesResponse {
+  items: GitHubRepositoryDTO[];
+  pagination: PaginationMeta;
+  discovery: GitHubDiscoveryTruncationMeta;
+}

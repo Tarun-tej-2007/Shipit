@@ -5,6 +5,8 @@ import {
   type GitHubStatusDTO,
   type GitHubVerifiedConnectionDTO,
   type GitHubWebhookAckDTO,
+  type ListInstallationRepositoriesQuery,
+  type PaginatedGitHubRepositoriesResponse,
   githubNumericIdStringSchema,
 } from '@shipit/shared';
 import type { Request, Response } from 'express';
@@ -14,8 +16,9 @@ import {
   type GitHubCallbackInput,
   type GitHubInstallationService,
   GitHubNotConfiguredError,
-  GitHubWebhookHeaderError,
+  type GitHubRepositoryDiscoveryProvider,
   type GitHubWebhookService,
+  GitHubWebhookHeaderError,
   GitHubWebhookSignatureError,
 } from '../integrations/github/index.js';
 import { AppError, BadRequestError, UnauthorizedError } from '../utils/errors.js';
@@ -119,6 +122,7 @@ function getSingleWebhookHeader(
 export function createGitHubController(
   installationService: GitHubInstallationService,
   webhookService?: GitHubWebhookService,
+  repositoryDiscoveryService?: GitHubRepositoryDiscoveryProvider,
 ) {
   return {
     getStatus: (req: Request, res: Response): void => {
@@ -295,6 +299,30 @@ export function createGitHubController(
 
       const payload: ApiSuccessResponse<GitHubWebhookAckDTO> = {
         data: ack,
+        requestId: req.requestId,
+      };
+      res.status(200).json(payload);
+    },
+
+    listInstallationRepositories: async (req: Request, res: Response): Promise<void> => {
+      if (!repositoryDiscoveryService) {
+        throw new GitHubNotConfiguredError(
+          'GitHub repository discovery service is not configured',
+        );
+      }
+
+      const userId = getAuthUserId(req);
+      const installationId = parseGitHubInstallationParam(req);
+      const query = req.query as unknown as ListInstallationRepositoriesQuery;
+
+      const result = await repositoryDiscoveryService.listInstallationRepositories(
+        userId,
+        installationId,
+        query,
+      );
+
+      const payload: ApiSuccessResponse<PaginatedGitHubRepositoriesResponse> = {
+        data: result,
         requestId: req.requestId,
       };
       res.status(200).json(payload);

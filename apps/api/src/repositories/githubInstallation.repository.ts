@@ -29,13 +29,27 @@ export interface UpdateGitHubInstallationLifecycleParams {
   readonly uninstalledAt?: Date | null;
 }
 
+export type DisconnectGitHubInstallationOutcome =
+  | { readonly outcome: 'disconnected'; readonly installation: GitHubInstallation }
+  | { readonly outcome: 'already_disconnected'; readonly installation: GitHubInstallation }
+  | { readonly outcome: 'uninstalled'; readonly installation: GitHubInstallation }
+  | { readonly outcome: 'not_found' };
+
 export interface GitHubInstallationRepository {
   upsertVerifiedInstallation(
     params: PersistVerifiedGitHubInstallationParams,
   ): Promise<GitHubInstallation>;
   findById(id: string): Promise<GitHubInstallation | null>;
   findByGitHubInstallationId(githubInstallationId: bigint): Promise<GitHubInstallation | null>;
+  findByGitHubInstallationIdAndUserId(
+    githubInstallationId: bigint,
+    userId: string,
+  ): Promise<GitHubInstallation | null>;
   findByUserId(userId: string): Promise<GitHubInstallation[]>;
+  disconnectByGitHubInstallationIdAndUserId(
+    githubInstallationId: bigint,
+    userId: string,
+  ): Promise<DisconnectGitHubInstallationOutcome>;
   updateLifecycle(
     id: string,
     params: UpdateGitHubInstallationLifecycleParams,
@@ -163,10 +177,69 @@ export const gitHubInstallationRepository: GitHubInstallationRepository = {
     });
   },
 
+  async findByGitHubInstallationIdAndUserId(
+    githubInstallationId: bigint,
+    userId: string,
+  ): Promise<GitHubInstallation | null> {
+    return prisma.gitHubInstallation.findFirst({
+      where: {
+        githubInstallationId,
+        connectedByUserId: userId,
+      },
+    });
+  },
+
   async findByUserId(userId: string): Promise<GitHubInstallation[]> {
     return prisma.gitHubInstallation.findMany({
       where: { connectedByUserId: userId },
       orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
+    });
+  },
+
+  async disconnectByGitHubInstallationIdAndUserId(
+    githubInstallationId: bigint,
+    userId: string,
+  ): Promise<DisconnectGitHubInstallationOutcome> {
+    return prisma.$transaction(async (tx) => {
+      const lockedRows = await tx.$queryRaw<
+        Array<{ id: string; status: GitHubInstallationStatus }>
+      >`
+        SELECT id, status
+        FROM github_installations
+        WHERE github_installation_id = ${githubInstallationId}
+          AND connected_by_user_id = ${userId}::uuid
+        FOR UPDATE
+      `;
+
+      const target = lockedRows[0];
+      if (!target) {
+        return { outcome: 'not_found' };
+      }
+
+      if (target.status === 'UNINSTALLED') {
+        const installation = await tx.gitHubInstallation.findUniqueOrThrow({
+          where: { id: target.id },
+        });
+        return { outcome: 'uninstalled', installation };
+      }
+
+      if (target.status === 'DISCONNECTED') {
+        const installation = await tx.gitHubInstallation.findUniqueOrThrow({
+          where: { id: target.id },
+        });
+        return { outcome: 'already_disconnected', installation };
+      }
+
+      // Transition ACTIVE or SUSPENDED -> DISCONNECTED while preserving historical suspendedAt
+      const updated = await tx.gitHubInstallation.update({
+        where: { id: target.id },
+        data: {
+          status: 'DISCONNECTED',
+          disconnectedAt: new Date(),
+        },
+      });
+
+      return { outcome: 'disconnected', installation: updated };
     });
   },
 

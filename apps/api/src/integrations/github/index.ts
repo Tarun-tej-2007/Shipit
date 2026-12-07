@@ -11,6 +11,10 @@ import {
   gitHubInstallationRepository,
   type GitHubInstallationRepository,
 } from '../../repositories/githubInstallation.repository.js';
+import {
+  gitHubWebhookRepository,
+  type GitHubWebhookRepository,
+} from '../../repositories/githubWebhook.repository.js';
 import { getRedisClient } from '../../repositories/redis.js';
 import { GitHubAppAuthService } from './github.auth.js';
 import {
@@ -25,22 +29,33 @@ import {
   GitHubAuthenticationError,
   GitHubConfigurationError,
   GitHubInstallationConflictError,
+  GitHubInstallationNotFoundError,
   GitHubInstallationOwnershipError,
   GitHubInstallationPersistenceError,
+  GitHubInstallationUninstalledError,
   GitHubIntegrationError,
   GitHubNotConfiguredError,
   GitHubOAuthDeniedError,
   GitHubOAuthExchangeError,
   GitHubOAuthStateError,
+  GitHubWebhookAppMismatchError,
+  GitHubWebhookHeaderError,
+  GitHubWebhookPayloadError,
+  GitHubWebhookSignatureError,
   redactGitHubSecrets,
 } from './github.errors.js';
-import { GitHubIdentityService } from './github.identity.js';
+import { GitHubIdentityService, githubPositiveBigIntSchema } from './github.identity.js';
 import {
   type GitHubCallbackInput,
   GitHubInstallationService,
   type InitiateInstallationResult,
 } from './github.installation.js';
 import { GitHubOAuthService, type GitHubOAuthServiceOptions } from './github.oauth.js';
+import {
+  type GitHubWebhookInput,
+  GitHubWebhookService,
+  verifyGitHubWebhookSignature,
+} from './github.webhook.js';
 import {
   type CreatedGitHubOAuthState,
   DEFAULT_OAUTH_STATE_TTL_SECONDS,
@@ -76,6 +91,8 @@ export interface GitHubIntegrationModule {
   readonly stateStore: GitHubOAuthStateStore;
   readonly installationRepository: GitHubInstallationRepository;
   readonly installationService: GitHubInstallationService;
+  readonly webhookRepository: GitHubWebhookRepository;
+  readonly webhookService: GitHubWebhookService;
 }
 
 export interface CreateGitHubIntegrationDeps {
@@ -86,6 +103,7 @@ export interface CreateGitHubIntegrationDeps {
   readonly identityVerifier?: GitHubIdentityVerifier;
   readonly stateStore?: GitHubOAuthStateStore;
   readonly installationRepository?: GitHubInstallationRepository;
+  readonly webhookRepository?: GitHubWebhookRepository;
 }
 
 function createDefaultStateStore(): GitHubOAuthStateStore {
@@ -116,6 +134,8 @@ export function createGitHubIntegration(
     identityVerifier,
     installationRepository,
   );
+  const webhookRepository = deps.webhookRepository ?? gitHubWebhookRepository;
+  const webhookService = new GitHubWebhookService(githubEnv.config, webhookRepository);
 
   return Object.freeze({
     isConfigured: githubEnv.enabled,
@@ -126,6 +146,8 @@ export function createGitHubIntegration(
     stateStore,
     installationRepository,
     installationService,
+    webhookRepository,
+    webhookService,
   });
 }
 
@@ -142,7 +164,10 @@ export {
   parseLosslessGitHubJson,
   GitHubOAuthService,
   GitHubIdentityService,
+  githubPositiveBigIntSchema,
   GitHubInstallationService,
+  GitHubWebhookService,
+  verifyGitHubWebhookSignature,
   RedisOAuthStateStore,
   InMemoryOAuthStateStore,
   GitHubIntegrationError,
@@ -154,7 +179,13 @@ export {
   GitHubOAuthExchangeError,
   GitHubInstallationOwnershipError,
   GitHubInstallationConflictError,
+  GitHubInstallationNotFoundError,
+  GitHubInstallationUninstalledError,
   GitHubInstallationPersistenceError,
+  GitHubWebhookSignatureError,
+  GitHubWebhookHeaderError,
+  GitHubWebhookPayloadError,
+  GitHubWebhookAppMismatchError,
   GitHubApiError,
   redactGitHubSecrets,
 };
@@ -182,6 +213,8 @@ export type {
   CreatedGitHubOAuthState,
   GitHubOAuthStateStore,
   GitHubInstallationRepository,
+  GitHubWebhookRepository,
+  GitHubWebhookInput,
   InitiateInstallationResult,
   GitHubCallbackInput,
   FetchGitHubApiClientOptions,

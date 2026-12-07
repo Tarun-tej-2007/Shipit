@@ -1,6 +1,7 @@
 import {
   addProjectMemberSchema,
   createProjectSchema,
+  linkProjectGitHubInstallationSchema,
   listProjectsQuerySchema,
   projectIdParamSchema,
   projectMemberParamsSchema,
@@ -9,6 +10,7 @@ import {
 } from '@shipit/shared';
 import { Router } from 'express';
 import { projectController } from '../controllers/project.controller.js';
+import { projectGitHubController } from '../controllers/projectGitHub.controller.js';
 import { requireAuth } from '../middleware/auth.js';
 import { requireProjectPermission } from '../middleware/projectAuth.js';
 import { validateRequest } from '../middleware/validate.js';
@@ -80,4 +82,28 @@ projectRouter.delete(
   validateRequest({ params: projectMemberParamsSchema }),
   requireProjectPermission('member:manage'),
   asyncHandler(projectController.removeMember),
+);
+
+projectRouter.get(
+  '/:projectId/github',
+  validateRequest({ params: projectIdParamSchema }),
+  requireProjectPermission('github:read', { hideAccessDeniedAsNotFound: true }),
+  asyncHandler(projectGitHubController.getConnection),
+);
+
+projectRouter.put(
+  '/:projectId/github/installation',
+  validateRequest({
+    params: projectIdParamSchema,
+    body: linkProjectGitHubInstallationSchema,
+  }),
+  requireProjectPermission('github:manage', { hideAccessDeniedAsNotFound: true }),
+  asyncHandler(projectGitHubController.linkInstallation),
+);
+
+projectRouter.delete(
+  '/:projectId/github/installation',
+  validateRequest({ params: projectIdParamSchema }),
+  requireProjectPermission('github:manage', { hideAccessDeniedAsNotFound: true }),
+  asyncHandler(projectGitHubController.unlinkInstallation),
 );

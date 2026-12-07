@@ -181,3 +181,12 @@ export interface ProjectGitHubConnectionDTO {
   linkedByUserId: string | null;
   linkedAt: string | null;
 }
+
+export interface GitHubWebhookAckDTO {
+  received: true;
+  deliveryId: string;
+  event: string;
+  action: string | null;
+  status: 'processed' | 'ignored' | 'deduplicated';
+  reason?: string;
+}

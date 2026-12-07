@@ -97,6 +97,60 @@ export class GitHubInstallationPersistenceError extends GitHubIntegrationError {
   }
 }
 
+export class GitHubInstallationNotFoundError extends GitHubIntegrationError {
+  constructor(
+    message = 'GitHub installation not found',
+    code = 'GITHUB_INSTALLATION_NOT_FOUND',
+  ) {
+    super(message, 404, code);
+  }
+}
+
+export class GitHubInstallationUninstalledError extends GitHubIntegrationError {
+  constructor(
+    message = 'GitHub installation has already been uninstalled and cannot be locally disconnected',
+    code = 'GITHUB_INSTALLATION_UNINSTALLED',
+  ) {
+    super(message, 409, code);
+  }
+}
+
+export class GitHubWebhookSignatureError extends GitHubIntegrationError {
+  constructor(
+    message = 'Invalid GitHub webhook signature',
+    code = 'INVALID_WEBHOOK_SIGNATURE',
+  ) {
+    super(message, 401, code);
+  }
+}
+
+export class GitHubWebhookHeaderError extends GitHubIntegrationError {
+  constructor(
+    message = 'Missing or invalid GitHub webhook headers',
+    code = 'INVALID_WEBHOOK_HEADERS',
+  ) {
+    super(message, 400, code);
+  }
+}
+
+export class GitHubWebhookPayloadError extends GitHubIntegrationError {
+  constructor(
+    message = 'Malformed or invalid GitHub webhook payload',
+    code = 'INVALID_WEBHOOK_PAYLOAD',
+  ) {
+    super(message, 400, code);
+  }
+}
+
+export class GitHubWebhookAppMismatchError extends GitHubIntegrationError {
+  constructor(
+    message = 'GitHub webhook event does not belong to the configured ShipIt GitHub App',
+    code = 'GITHUB_WEBHOOK_APP_MISMATCH',
+  ) {
+    super(message, 403, code);
+  }
+}
+
 export class GitHubApiError extends GitHubIntegrationError {
   public readonly upstreamStatus: number;
 

@@ -1,12 +1,46 @@
-import { Router } from 'express';
+import { githubInstallationNumericIdParamSchema } from '@shipit/shared';
+import express, { type NextFunction, type Request, type Response, Router } from 'express';
 import { createGitHubController } from '../controllers/github.controller.js';
-import type { GitHubInstallationService } from '../integrations/github/index.js';
+import type {
+  GitHubInstallationService,
+  GitHubWebhookService,
+} from '../integrations/github/index.js';
 import { requireAuth } from '../middleware/auth.js';
+import { validateRequest } from '../middleware/validate.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
+import { AppError } from '../utils/errors.js';
 
-export function createGitHubRouter(installationService: GitHubInstallationService): Router {
+const WEBHOOK_RAW_BODY_LIMIT = '1mb';
+
+function requireJsonWebhookContentType(
+  req: Request,
+  _res: Response,
+  next: NextFunction,
+): void {
+  const contentType = req.header('content-type');
+  if (!contentType || !req.is(['application/json', 'application/*+json'])) {
+    next(
+      new AppError(
+        'GitHub webhook requests must use application/json content type',
+        415,
+        'UNSUPPORTED_MEDIA_TYPE',
+      ),
+    );
+    return;
+  }
+  next();
+}
+
+export function createGitHubRouter(
+  installationService: GitHubInstallationService,
+  webhookService?: GitHubWebhookService,
+): Router {
   const router = Router();
-  const controller = createGitHubController(installationService);
+  const controller = createGitHubController(installationService, webhookService);
+  const webhookRawBodyParser = express.raw({
+    type: '*/*',
+    limit: WEBHOOK_RAW_BODY_LIMIT,
+  });
 
   router.get('/status', requireAuth, (req, res) => {
     controller.getStatus(req, res);
@@ -15,6 +49,27 @@ export function createGitHubRouter(installationService: GitHubInstallationServic
   router.get('/install', requireAuth, asyncHandler(controller.initiateInstallRedirect));
   router.post('/install', requireAuth, asyncHandler(controller.initiateInstallJson));
   router.get('/callback', asyncHandler(controller.handleCallback));
+
+  router.post(
+    '/webhooks',
+    requireJsonWebhookContentType,
+    webhookRawBodyParser,
+    asyncHandler(controller.handleWebhook),
+  );
+
+  router.get('/installations', requireAuth, asyncHandler(controller.listInstallations));
+  router.get(
+    '/installations/:installationId',
+    requireAuth,
+    validateRequest({ params: githubInstallationNumericIdParamSchema }),
+    asyncHandler(controller.getInstallation),
+  );
+  router.delete(
+    '/installations/:installationId',
+    requireAuth,
+    validateRequest({ params: githubInstallationNumericIdParamSchema }),
+    asyncHandler(controller.disconnectInstallation),
+  );
 
   return router;
 }

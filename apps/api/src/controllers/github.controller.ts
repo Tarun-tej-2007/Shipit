@@ -1,16 +1,22 @@
 import {
   type ApiSuccessResponse,
+  type GitHubInstallationDTO,
   type GitHubInstallInitiationDTO,
   type GitHubStatusDTO,
   type GitHubVerifiedConnectionDTO,
+  type GitHubWebhookAckDTO,
   githubNumericIdStringSchema,
 } from '@shipit/shared';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { env } from '../config/env.js';
-import type {
-  GitHubCallbackInput,
-  GitHubInstallationService,
+import {
+  type GitHubCallbackInput,
+  type GitHubInstallationService,
+  GitHubNotConfiguredError,
+  GitHubWebhookHeaderError,
+  type GitHubWebhookService,
+  GitHubWebhookSignatureError,
 } from '../integrations/github/index.js';
 import { AppError, BadRequestError, UnauthorizedError } from '../utils/errors.js';
 
@@ -78,7 +84,42 @@ function buildFrontendSettingsUrl(params: Record<string, string>): string {
   return target.toString();
 }
 
-export function createGitHubController(installationService: GitHubInstallationService) {
+function parseGitHubInstallationParam(req: Request): bigint {
+  const rawInstallationId = req.params.installationId;
+  if (!rawInstallationId) {
+    throw new BadRequestError('GitHub installation ID is required', 'VALIDATION_ERROR');
+  }
+  return BigInt(rawInstallationId);
+}
+
+function getSingleWebhookHeader(
+  req: Request,
+  headerName: string,
+  onDuplicate: () => Error,
+): string | undefined {
+  const target = headerName.toLowerCase();
+  let matchedValue: string | undefined;
+  let matchCount = 0;
+
+  for (let i = 0; i + 1 < req.rawHeaders.length; i += 2) {
+    const rawName = req.rawHeaders[i];
+    if (rawName && rawName.toLowerCase() === target) {
+      matchCount += 1;
+      matchedValue = req.rawHeaders[i + 1];
+    }
+  }
+
+  if (matchCount > 1) {
+    throw onDuplicate();
+  }
+
+  return matchedValue ?? req.header(headerName);
+}
+
+export function createGitHubController(
+  installationService: GitHubInstallationService,
+  webhookService?: GitHubWebhookService,
+) {
   return {
     getStatus: (req: Request, res: Response): void => {
       const status = installationService.getStatus();
@@ -180,6 +221,83 @@ export function createGitHubController(installationService: GitHubInstallationSe
 
         throw error;
       }
+    },
+
+    listInstallations: async (req: Request, res: Response): Promise<void> => {
+      const userId = getAuthUserId(req);
+      const installations = await installationService.listInstallationsForUser(userId);
+
+      const payload: ApiSuccessResponse<GitHubInstallationDTO[]> = {
+        data: installations,
+        requestId: req.requestId,
+      };
+      res.status(200).json(payload);
+    },
+
+    getInstallation: async (req: Request, res: Response): Promise<void> => {
+      const userId = getAuthUserId(req);
+      const installationId = parseGitHubInstallationParam(req);
+      const installation = await installationService.getInstallationForUser(
+        userId,
+        installationId,
+      );
+
+      const payload: ApiSuccessResponse<GitHubInstallationDTO> = {
+        data: installation,
+        requestId: req.requestId,
+      };
+      res.status(200).json(payload);
+    },
+
+    disconnectInstallation: async (req: Request, res: Response): Promise<void> => {
+      const userId = getAuthUserId(req);
+      const installationId = parseGitHubInstallationParam(req);
+      const installation = await installationService.disconnectInstallationForUser(
+        userId,
+        installationId,
+      );
+
+      const payload: ApiSuccessResponse<GitHubInstallationDTO> = {
+        data: installation,
+        requestId: req.requestId,
+      };
+      res.status(200).json(payload);
+    },
+
+    handleWebhook: async (req: Request, res: Response): Promise<void> => {
+      if (!webhookService) {
+        throw new GitHubNotConfiguredError('GitHub webhook service is not configured');
+      }
+
+      const signature256 = getSingleWebhookHeader(
+        req,
+        'x-hub-signature-256',
+        () => new GitHubWebhookSignatureError(),
+      );
+      const event = getSingleWebhookHeader(
+        req,
+        'x-github-event',
+        () => new GitHubWebhookHeaderError('Duplicate X-GitHub-Event header is not permitted'),
+      );
+      const deliveryId = getSingleWebhookHeader(
+        req,
+        'x-github-delivery',
+        () => new GitHubWebhookHeaderError('Duplicate X-GitHub-Delivery header is not permitted'),
+      );
+
+      const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const ack = await webhookService.handleWebhook({
+        rawBody,
+        signature256,
+        event,
+        deliveryId,
+      });
+
+      const payload: ApiSuccessResponse<GitHubWebhookAckDTO> = {
+        data: ack,
+        requestId: req.requestId,
+      };
+      res.status(200).json(payload);
     },
   };
 }

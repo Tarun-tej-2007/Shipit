@@ -38,8 +38,12 @@ export const githubInstallationIdParamSchema = z.object({
   installationId: z.string().uuid('Invalid GitHub installation ID'),
 });
 
+export const githubInstallationNumericIdParamSchema = z.object({
+  installationId: githubNumericIdStringSchema,
+});
+
 export const linkProjectGitHubInstallationSchema = z.object({
-  installationId: z.string().uuid('Invalid GitHub installation ID'),
+  installationId: githubNumericIdStringSchema,
 });
 
 export const githubInstallationDtoSchema = z.object({
@@ -74,6 +78,9 @@ export const projectGitHubConnectionDtoSchema = z.object({
 export type GitHubAccountType = z.infer<typeof githubAccountTypeSchema>;
 export type GitHubInstallationStatus = z.infer<typeof githubInstallationStatusSchema>;
 export type GitHubInstallationIdParam = z.infer<typeof githubInstallationIdParamSchema>;
+export type GitHubInstallationNumericIdParam = z.infer<
+  typeof githubInstallationNumericIdParamSchema
+>;
 export type LinkProjectGitHubInstallationInput = z.infer<
   typeof linkProjectGitHubInstallationSchema
 >;

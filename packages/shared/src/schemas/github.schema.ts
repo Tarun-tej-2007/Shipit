@@ -192,11 +192,31 @@ export const projectGitHubRepositoryConnectionDtoSchema = z.object({
   selectedAt: z.string().datetime().nullable(),
 });
 
+export const PROJECT_GITHUB_REPOSITORY_SYNC_OUTCOMES = ['SYNCED', 'INACCESSIBLE'] as const;
+
+export const projectGitHubRepositorySyncOutcomeSchema = z.enum(
+  PROJECT_GITHUB_REPOSITORY_SYNC_OUTCOMES,
+);
+
+export const projectGitHubRepositorySyncResponseDtoSchema = z.object({
+  projectId: z.string().uuid(),
+  synced: z.boolean(),
+  outcome: projectGitHubRepositorySyncOutcomeSchema,
+  message: z.string().min(1),
+  repository: selectedProjectGitHubRepositoryDtoSchema,
+  selectedByUserId: z.string().uuid(),
+  selectedAt: z.string().datetime(),
+  lastSyncedAt: z.string().datetime(),
+});
+
 export type GitHubAccountType = z.infer<typeof githubAccountTypeSchema>;
 export type GitHubInstallationStatus = z.infer<typeof githubInstallationStatusSchema>;
 export type GitHubRepositoryVisibility = z.infer<typeof githubRepositoryVisibilitySchema>;
 export type ProjectGitHubRepositorySyncStatus = z.infer<
   typeof projectGitHubRepositorySyncStatusSchema
+>;
+export type ProjectGitHubRepositorySyncOutcome = z.infer<
+  typeof projectGitHubRepositorySyncOutcomeSchema
 >;
 export type GitHubInstallationIdParam = z.infer<typeof githubInstallationIdParamSchema>;
 export type GitHubInstallationNumericIdParam = z.infer<

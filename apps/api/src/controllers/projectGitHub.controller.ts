@@ -3,6 +3,7 @@ import type {
   LinkProjectGitHubInstallationInput,
   ProjectGitHubConnectionDTO,
   ProjectGitHubRepositoryConnectionDTO,
+  ProjectGitHubRepositorySyncResponseDTO,
   SelectProjectGitHubRepositoryInput,
 } from '@shipit/shared';
 import type { Request, Response } from 'express';
@@ -121,6 +122,19 @@ export function createProjectGitHubController(deps: CreateProjectGitHubControlle
 
       const payload: ApiSuccessResponse<ProjectGitHubRepositoryConnectionDTO> = {
         data: selection,
+        requestId: req.requestId,
+      };
+      res.status(200).json(payload);
+    },
+
+    syncSelectedRepository: async (req: Request, res: Response): Promise<void> => {
+      const actorUserId = getAuthUserId(req);
+      const projectId = getProjectId(req);
+
+      const result = await repositoryService.syncSelectedRepository(projectId, actorUserId);
+
+      const payload: ApiSuccessResponse<ProjectGitHubRepositorySyncResponseDTO> = {
+        data: result,
         requestId: req.requestId,
       };
       res.status(200).json(payload);

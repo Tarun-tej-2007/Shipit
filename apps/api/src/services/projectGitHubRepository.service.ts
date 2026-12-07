@@ -1,10 +1,13 @@
 import type {
   ProjectGitHubRepositoryConnectionDTO,
+  ProjectGitHubRepositorySyncOutcome,
+  ProjectGitHubRepositorySyncResponseDTO,
   ProjectGitHubRepositorySyncStatus,
   SelectedProjectGitHubRepositoryDTO,
 } from '@shipit/shared';
 import type { ProjectGitHubRepository } from '@prisma/client';
 import {
+  GitHubApiError,
   gitHubIntegration,
   type GitHubRepositoryDiscoveryProvider,
   type GitHubRepositorySummary,
@@ -69,6 +72,25 @@ function toProjectGitHubRepositoryConnectionDTO(
   };
 }
 
+function toProjectGitHubRepositorySyncResponseDTO(
+  record: ProjectGitHubRepository,
+  outcome: ProjectGitHubRepositorySyncOutcome,
+): ProjectGitHubRepositorySyncResponseDTO {
+  const synced = outcome === 'SYNCED';
+  return {
+    projectId: record.projectId,
+    synced,
+    outcome,
+    message: synced
+      ? 'Repository metadata synchronized successfully'
+      : 'Selected repository is no longer accessible under the linked GitHub installation; last known metadata was preserved',
+    repository: toSelectedProjectGitHubRepositoryDTO(record),
+    selectedByUserId: record.selectedByUserId,
+    selectedAt: record.lastSyncedAt.toISOString(),
+    lastSyncedAt: record.lastSyncedAt.toISOString(),
+  };
+}
+
 export interface CreateProjectGitHubRepositoryServiceDeps {
   readonly repository?: ProjectGitHubRepositoryRepository;
   readonly repositoryDiscoveryService?: GitHubRepositoryDiscoveryProvider;
@@ -81,6 +103,10 @@ export interface ProjectGitHubRepositoryService {
     actorUserId: string,
     repositoryId: bigint,
   ): Promise<ProjectGitHubRepositoryConnectionDTO>;
+  syncSelectedRepository(
+    projectId: string,
+    actorUserId: string,
+  ): Promise<ProjectGitHubRepositorySyncResponseDTO>;
   clearSelectedRepository(
     projectId: string,
     actorUserId: string,
@@ -186,6 +212,103 @@ export function createProjectGitHubRepositoryService(
         }
         throw new AppError(
           'Failed to select GitHub repository for project',
+          500,
+          'PROJECT_GITHUB_OPERATION_FAILED',
+        );
+      }
+    },
+
+    async syncSelectedRepository(
+      projectId: string,
+      actorUserId: string,
+    ): Promise<ProjectGitHubRepositorySyncResponseDTO> {
+      try {
+        // Pre-flight read outside any database lock
+        const { link, selectedRepository } = await repository.findSyncContext(projectId);
+        if (!link) {
+          throw new ConflictError(
+            'Project must have a linked GitHub installation before synchronizing repository metadata',
+            'PROJECT_GITHUB_INSTALLATION_NOT_LINKED',
+          );
+        }
+
+        if (!selectedRepository) {
+          throw new ConflictError(
+            'Project does not have a selected GitHub repository to synchronize',
+            'PROJECT_GITHUB_REPOSITORY_NOT_SELECTED',
+          );
+        }
+
+        if (link.connectedByUserId !== actorUserId) {
+          throw new NotFoundError(
+            'GitHub installation not found',
+            'GITHUB_INSTALLATION_NOT_FOUND',
+          );
+        }
+
+        if (link.status !== 'ACTIVE') {
+          throw new ConflictError(
+            'Only ACTIVE GitHub installations support synchronizing repository metadata',
+            'GITHUB_INSTALLATION_NOT_ACTIVE',
+          );
+        }
+
+        // Verify membership & fetch authoritative metadata strictly via /installation/repositories
+        const lookup = await discoveryService.inspectInstallationRepositoryById(
+          actorUserId,
+          link.githubInstallationId,
+          selectedRepository.githubRepositoryId,
+        );
+
+        if (!lookup.repository && lookup.truncated) {
+          throw new GitHubApiError(
+            'Unable to verify repository membership because installation repository discovery exceeded the page cap',
+            502,
+            502,
+          );
+        }
+
+        const outcome: ProjectGitHubRepositorySyncOutcome = lookup.repository
+          ? 'SYNCED'
+          : 'INACCESSIBLE';
+
+        const updated = await repository.syncRepositorySafely({
+          projectId,
+          actorUserId,
+          expectedRepoRowId: selectedRepository.id,
+          expectedLinkId: link.linkId,
+          expectedInstallationDbId: link.installationDbId,
+          expectedGithubInstallationId: link.githubInstallationId,
+          expectedGithubRepositoryId: selectedRepository.githubRepositoryId,
+          update: lookup.repository
+            ? {
+                mode: 'synced',
+                repository: {
+                  githubInstallationId: link.githubInstallationId,
+                  githubRepositoryId: lookup.repository.id,
+                  ownerLogin: lookup.repository.ownerLogin,
+                  ownerType: lookup.repository.ownerType,
+                  name: lookup.repository.name,
+                  fullName: lookup.repository.fullName,
+                  description: lookup.repository.description,
+                  isPrivate: lookup.repository.isPrivate,
+                  defaultBranch: lookup.repository.defaultBranch,
+                  htmlUrl: lookup.repository.htmlUrl,
+                  archived: lookup.repository.archived,
+                  disabled: lookup.repository.disabled,
+                  syncStatus: deriveRepositorySyncStatus(lookup.repository),
+                },
+              }
+            : { mode: 'inaccessible' },
+        });
+
+        return toProjectGitHubRepositorySyncResponseDTO(updated, outcome);
+      } catch (error) {
+        if (error instanceof AppError) {
+          throw error;
+        }
+        throw new AppError(
+          'Failed to synchronize project GitHub repository metadata',
           500,
           'PROJECT_GITHUB_OPERATION_FAILED',
         );

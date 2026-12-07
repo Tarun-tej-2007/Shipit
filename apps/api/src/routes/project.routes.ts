@@ -152,6 +152,13 @@ export function createProjectRouter(options: CreateProjectRouterOptions = {}): R
     asyncHandler(projectGitHub.clearSelectedRepository),
   );
 
+  router.post(
+    '/:projectId/github/repository/sync',
+    validateRequest({ params: projectIdParamSchema }),
+    requireProjectPermission('github:manage', { hideAccessDeniedAsNotFound: true }),
+    asyncHandler(projectGitHub.syncSelectedRepository),
+  );
+
   return router;
 }
 

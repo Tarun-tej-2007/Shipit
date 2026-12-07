@@ -249,3 +249,16 @@ export interface ProjectGitHubRepositoryConnectionDTO {
   selectedByUserId: string | null;
   selectedAt: string | null;
 }
+
+export type ProjectGitHubRepositorySyncOutcome = 'SYNCED' | 'INACCESSIBLE';
+
+export interface ProjectGitHubRepositorySyncResponseDTO {
+  projectId: string;
+  synced: boolean;
+  outcome: ProjectGitHubRepositorySyncOutcome;
+  message: string;
+  repository: SelectedProjectGitHubRepositoryDTO;
+  selectedByUserId: string;
+  selectedAt: string;
+  lastSyncedAt: string;
+}

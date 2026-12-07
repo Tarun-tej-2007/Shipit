@@ -5,105 +5,154 @@ import {
   listProjectsQuerySchema,
   projectIdParamSchema,
   projectMemberParamsSchema,
+  selectProjectGitHubRepositorySchema,
   updateProjectMemberRoleSchema,
   updateProjectSchema,
 } from '@shipit/shared';
 import { Router } from 'express';
 import { projectController } from '../controllers/project.controller.js';
-import { projectGitHubController } from '../controllers/projectGitHub.controller.js';
+import { createProjectGitHubController } from '../controllers/projectGitHub.controller.js';
+import type { GitHubRepositoryDiscoveryProvider } from '../integrations/github/index.js';
 import { requireAuth } from '../middleware/auth.js';
 import { requireProjectPermission } from '../middleware/projectAuth.js';
 import { validateRequest } from '../middleware/validate.js';
+import {
+  createProjectGitHubRepositoryService,
+  type ProjectGitHubRepositoryService,
+} from '../services/projectGitHubRepository.service.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 
-export const projectRouter = Router();
+export interface CreateProjectRouterOptions {
+  readonly gitHubRepositoryDiscoveryService?: GitHubRepositoryDiscoveryProvider;
+  readonly projectGitHubRepositoryService?: ProjectGitHubRepositoryService;
+}
 
-projectRouter.use(requireAuth);
+export function createProjectRouter(options: CreateProjectRouterOptions = {}): Router {
+  const router = Router();
+  const repositoryService =
+    options.projectGitHubRepositoryService ??
+    (options.gitHubRepositoryDiscoveryService
+      ? createProjectGitHubRepositoryService({
+          repositoryDiscoveryService: options.gitHubRepositoryDiscoveryService,
+        })
+      : undefined);
+  const projectGitHub = createProjectGitHubController({ repositoryService });
 
-projectRouter.post(
-  '/',
-  validateRequest({ body: createProjectSchema }),
-  asyncHandler(projectController.create),
-);
+  router.use(requireAuth);
 
-projectRouter.get(
-  '/',
-  validateRequest({ query: listProjectsQuerySchema }),
-  asyncHandler(projectController.list),
-);
+  router.post(
+    '/',
+    validateRequest({ body: createProjectSchema }),
+    asyncHandler(projectController.create),
+  );
 
-projectRouter.get(
-  '/:projectId',
-  validateRequest({ params: projectIdParamSchema }),
-  requireProjectPermission('project:read'),
-  asyncHandler(projectController.getById),
-);
+  router.get(
+    '/',
+    validateRequest({ query: listProjectsQuerySchema }),
+    asyncHandler(projectController.list),
+  );
 
-projectRouter.patch(
-  '/:projectId',
-  validateRequest({ params: projectIdParamSchema, body: updateProjectSchema }),
-  requireProjectPermission('project:update'),
-  asyncHandler(projectController.update),
-);
+  router.get(
+    '/:projectId',
+    validateRequest({ params: projectIdParamSchema }),
+    requireProjectPermission('project:read'),
+    asyncHandler(projectController.getById),
+  );
 
-projectRouter.delete(
-  '/:projectId',
-  validateRequest({ params: projectIdParamSchema }),
-  requireProjectPermission('project:delete'),
-  asyncHandler(projectController.archive),
-);
+  router.patch(
+    '/:projectId',
+    validateRequest({ params: projectIdParamSchema, body: updateProjectSchema }),
+    requireProjectPermission('project:update'),
+    asyncHandler(projectController.update),
+  );
 
-projectRouter.get(
-  '/:projectId/members',
-  validateRequest({ params: projectIdParamSchema }),
-  requireProjectPermission('member:read'),
-  asyncHandler(projectController.listMembers),
-);
+  router.delete(
+    '/:projectId',
+    validateRequest({ params: projectIdParamSchema }),
+    requireProjectPermission('project:delete'),
+    asyncHandler(projectController.archive),
+  );
 
-projectRouter.post(
-  '/:projectId/members',
-  validateRequest({ params: projectIdParamSchema, body: addProjectMemberSchema }),
-  requireProjectPermission('member:manage'),
-  asyncHandler(projectController.addMember),
-);
+  router.get(
+    '/:projectId/members',
+    validateRequest({ params: projectIdParamSchema }),
+    requireProjectPermission('member:read'),
+    asyncHandler(projectController.listMembers),
+  );
 
-projectRouter.patch(
-  '/:projectId/members/:memberUserId',
-  validateRequest({
-    params: projectMemberParamsSchema,
-    body: updateProjectMemberRoleSchema,
-  }),
-  requireProjectPermission('member:manage'),
-  asyncHandler(projectController.updateMemberRole),
-);
+  router.post(
+    '/:projectId/members',
+    validateRequest({ params: projectIdParamSchema, body: addProjectMemberSchema }),
+    requireProjectPermission('member:manage'),
+    asyncHandler(projectController.addMember),
+  );
 
-projectRouter.delete(
-  '/:projectId/members/:memberUserId',
-  validateRequest({ params: projectMemberParamsSchema }),
-  requireProjectPermission('member:manage'),
-  asyncHandler(projectController.removeMember),
-);
+  router.patch(
+    '/:projectId/members/:memberUserId',
+    validateRequest({
+      params: projectMemberParamsSchema,
+      body: updateProjectMemberRoleSchema,
+    }),
+    requireProjectPermission('member:manage'),
+    asyncHandler(projectController.updateMemberRole),
+  );
 
-projectRouter.get(
-  '/:projectId/github',
-  validateRequest({ params: projectIdParamSchema }),
-  requireProjectPermission('github:read', { hideAccessDeniedAsNotFound: true }),
-  asyncHandler(projectGitHubController.getConnection),
-);
+  router.delete(
+    '/:projectId/members/:memberUserId',
+    validateRequest({ params: projectMemberParamsSchema }),
+    requireProjectPermission('member:manage'),
+    asyncHandler(projectController.removeMember),
+  );
 
-projectRouter.put(
-  '/:projectId/github/installation',
-  validateRequest({
-    params: projectIdParamSchema,
-    body: linkProjectGitHubInstallationSchema,
-  }),
-  requireProjectPermission('github:manage', { hideAccessDeniedAsNotFound: true }),
-  asyncHandler(projectGitHubController.linkInstallation),
-);
+  router.get(
+    '/:projectId/github',
+    validateRequest({ params: projectIdParamSchema }),
+    requireProjectPermission('github:read', { hideAccessDeniedAsNotFound: true }),
+    asyncHandler(projectGitHub.getConnection),
+  );
 
-projectRouter.delete(
-  '/:projectId/github/installation',
-  validateRequest({ params: projectIdParamSchema }),
-  requireProjectPermission('github:manage', { hideAccessDeniedAsNotFound: true }),
-  asyncHandler(projectGitHubController.unlinkInstallation),
-);
+  router.put(
+    '/:projectId/github/installation',
+    validateRequest({
+      params: projectIdParamSchema,
+      body: linkProjectGitHubInstallationSchema,
+    }),
+    requireProjectPermission('github:manage', { hideAccessDeniedAsNotFound: true }),
+    asyncHandler(projectGitHub.linkInstallation),
+  );
+
+  router.delete(
+    '/:projectId/github/installation',
+    validateRequest({ params: projectIdParamSchema }),
+    requireProjectPermission('github:manage', { hideAccessDeniedAsNotFound: true }),
+    asyncHandler(projectGitHub.unlinkInstallation),
+  );
+
+  router.get(
+    '/:projectId/github/repository',
+    validateRequest({ params: projectIdParamSchema }),
+    requireProjectPermission('github:read', { hideAccessDeniedAsNotFound: true }),
+    asyncHandler(projectGitHub.getSelectedRepository),
+  );
+
+  router.put(
+    '/:projectId/github/repository',
+    validateRequest({
+      params: projectIdParamSchema,
+      body: selectProjectGitHubRepositorySchema,
+    }),
+    requireProjectPermission('github:manage', { hideAccessDeniedAsNotFound: true }),
+    asyncHandler(projectGitHub.selectRepository),
+  );
+
+  router.delete(
+    '/:projectId/github/repository',
+    validateRequest({ params: projectIdParamSchema }),
+    requireProjectPermission('github:manage', { hideAccessDeniedAsNotFound: true }),
+    asyncHandler(projectGitHub.clearSelectedRepository),
+  );
+
+  return router;
+}
+
+export const projectRouter = createProjectRouter();

@@ -218,3 +218,34 @@ export interface PaginatedGitHubRepositoriesResponse {
   pagination: PaginationMeta;
   discovery: GitHubDiscoveryTruncationMeta;
 }
+
+export type ProjectGitHubRepositorySyncStatus =
+  | 'ACTIVE'
+  | 'ARCHIVED'
+  | 'DISABLED'
+  | 'INACCESSIBLE'
+  | 'DELETED'
+  | 'INSTALLATION_INACTIVE';
+
+export interface SelectedProjectGitHubRepositoryDTO {
+  id: string;
+  name: string;
+  fullName: string;
+  ownerLogin: string;
+  ownerType: GitHubAccountType;
+  description: string | null;
+  isPrivate: boolean;
+  defaultBranch: string;
+  htmlUrl: string;
+  archived: boolean;
+  disabled: boolean;
+  syncStatus: ProjectGitHubRepositorySyncStatus;
+}
+
+export interface ProjectGitHubRepositoryConnectionDTO {
+  projectId: string;
+  selected: boolean;
+  repository: SelectedProjectGitHubRepositoryDTO | null;
+  selectedByUserId: string | null;
+  selectedAt: string | null;
+}

@@ -1,0 +1,356 @@
+import {
+  type GitHubAccountType,
+  type GitHubInstallationStatus,
+  Prisma,
+  type ProjectGitHubRepository,
+  type ProjectGitHubRepositorySyncStatus,
+} from '@prisma/client';
+import { ConflictError, NotFoundError } from '../utils/errors.js';
+import { prisma } from './prisma.js';
+import { lockActiveProjectAndAssertManagePermission } from './projectGitHubInstallation.repository.js';
+
+export interface LinkedProjectInstallationContext {
+  readonly linkId: string;
+  readonly installationDbId: string;
+  readonly githubInstallationId: bigint;
+  readonly connectedByUserId: string;
+  readonly status: GitHubInstallationStatus;
+}
+
+export interface VerifiedProjectGitHubRepositoryInput {
+  readonly githubInstallationId: bigint;
+  readonly githubRepositoryId: bigint;
+  readonly ownerLogin: string;
+  readonly ownerType: GitHubAccountType;
+  readonly name: string;
+  readonly fullName: string;
+  readonly description: string | null;
+  readonly isPrivate: boolean;
+  readonly defaultBranch: string;
+  readonly htmlUrl: string;
+  readonly archived: boolean;
+  readonly disabled: boolean;
+  readonly syncStatus: ProjectGitHubRepositorySyncStatus;
+}
+
+export interface SelectProjectGitHubRepositoryTxParams {
+  readonly projectId: string;
+  readonly actorUserId: string;
+  readonly expectedLinkId: string;
+  readonly expectedInstallationDbId: string;
+  readonly repository: VerifiedProjectGitHubRepositoryInput;
+}
+
+export interface ProjectGitHubRepositoryRepository {
+  findByProjectId(projectId: string): Promise<ProjectGitHubRepository | null>;
+  findLinkedInstallationContext(projectId: string): Promise<LinkedProjectInstallationContext | null>;
+  selectRepositorySafely(
+    params: SelectProjectGitHubRepositoryTxParams,
+  ): Promise<ProjectGitHubRepository>;
+  selectRepositoryInTx(
+    tx: Prisma.TransactionClient,
+    params: SelectProjectGitHubRepositoryTxParams,
+  ): Promise<ProjectGitHubRepository>;
+  clearSelectionByProjectId(projectId: string, actorUserId: string): Promise<void>;
+  deleteByProjectIdInTx(tx: Prisma.TransactionClient, projectId: string): Promise<number>;
+  deleteByInstallationDbIdInTx(
+    tx: Prisma.TransactionClient,
+    installationDbId: string,
+  ): Promise<number>;
+  syncLifecycleForInstallationInTx(
+    tx: Prisma.TransactionClient,
+    installationDbId: string,
+    installationStatus: GitHubInstallationStatus,
+  ): Promise<void>;
+}
+
+interface LockedInstallationRow {
+  id: string;
+  github_installation_id: bigint;
+  connected_by_user_id: string;
+  status: GitHubInstallationStatus;
+}
+
+interface LockedProjectLinkRow {
+  id: string;
+  github_installation_id: string;
+}
+
+function isRetryableSerializationOrUniqueError(error: unknown): boolean {
+  if (!(error instanceof Prisma.PrismaClientKnownRequestError)) {
+    return false;
+  }
+
+  if (error.code === 'P2002') {
+    const target = error.meta?.target;
+    if (Array.isArray(target)) {
+      return target.some((col) => String(col).includes('project_id'));
+    }
+    if (typeof target === 'string') {
+      return target.includes('project_id');
+    }
+    return true;
+  }
+
+  return error.code === 'P2034';
+}
+
+async function persistSelectionInTx(
+  tx: Prisma.TransactionClient,
+  params: SelectProjectGitHubRepositoryTxParams,
+): Promise<ProjectGitHubRepository> {
+  // Step 5 & 6: Lock project row first (consistent lock root) and verify active + github:manage
+  await lockActiveProjectAndAssertManagePermission(tx, params.projectId, params.actorUserId);
+
+  // Step 7: Inspect link before acquiring installation lock so lock ordering never deadlocks
+  // against webhook deletion transactions that lock github_installations before project links.
+  const currentLink = await tx.projectGitHubInstallation.findUnique({
+    where: { projectId: params.projectId },
+    select: { id: true, githubInstallationId: true },
+  });
+
+  if (!currentLink) {
+    throw new ConflictError(
+      'Project must have a linked GitHub installation before selecting a repository',
+      'PROJECT_GITHUB_INSTALLATION_NOT_LINKED',
+    );
+  }
+
+  if (
+    currentLink.id !== params.expectedLinkId ||
+    currentLink.githubInstallationId !== params.expectedInstallationDbId
+  ) {
+    throw new ConflictError(
+      'Project GitHub installation changed during repository selection; please retry',
+      'PROJECT_GITHUB_INSTALLATION_CHANGED',
+    );
+  }
+
+  // Step 8 & 9: Lock installation row and revalidate ownership + ACTIVE status
+  const installationRows = await tx.$queryRaw<LockedInstallationRow[]>`
+    SELECT id, github_installation_id, connected_by_user_id, status
+    FROM github_installations
+    WHERE id = ${params.expectedInstallationDbId}::uuid
+    FOR UPDATE
+  `;
+
+  const installation = installationRows[0];
+  if (!installation || installation.connected_by_user_id !== params.actorUserId) {
+    throw new NotFoundError('GitHub installation not found', 'GITHUB_INSTALLATION_NOT_FOUND');
+  }
+
+  if (installation.status !== 'ACTIVE') {
+    throw new ConflictError(
+      'Only ACTIVE GitHub installations support selecting a repository',
+      'GITHUB_INSTALLATION_NOT_ACTIVE',
+    );
+  }
+
+  if (installation.github_installation_id !== params.repository.githubInstallationId) {
+    throw new ConflictError(
+      'Verified repository does not match the project linked GitHub installation',
+      'PROJECT_GITHUB_INSTALLATION_CHANGED',
+    );
+  }
+
+  // Step 10: Lock the link row now that both project & installation locks are held
+  const lockedLinkRows = await tx.$queryRaw<LockedProjectLinkRow[]>`
+    SELECT id, github_installation_id
+    FROM project_github_installations
+    WHERE project_id = ${params.projectId}::uuid
+    FOR UPDATE
+  `;
+
+  const lockedLink = lockedLinkRows[0];
+  if (!lockedLink) {
+    throw new ConflictError(
+      'Project must have a linked GitHub installation before selecting a repository',
+      'PROJECT_GITHUB_INSTALLATION_NOT_LINKED',
+    );
+  }
+
+  if (
+    lockedLink.id !== params.expectedLinkId ||
+    lockedLink.github_installation_id !== params.expectedInstallationDbId
+  ) {
+    throw new ConflictError(
+      'Project GitHub installation changed during repository selection; please retry',
+      'PROJECT_GITHUB_INSTALLATION_CHANGED',
+    );
+  }
+
+  // Step 11: Persist or replace verified repository selection atomically
+  const now = new Date();
+  const persistedFields = {
+    projectGitHubInstallationId: lockedLink.id,
+    githubInstallationId: params.repository.githubInstallationId,
+    githubRepositoryId: params.repository.githubRepositoryId,
+    ownerLogin: params.repository.ownerLogin,
+    ownerType: params.repository.ownerType,
+    name: params.repository.name,
+    fullName: params.repository.fullName,
+    description: params.repository.description,
+    isPrivate: params.repository.isPrivate,
+    defaultBranch: params.repository.defaultBranch,
+    htmlUrl: params.repository.htmlUrl,
+    archived: params.repository.archived,
+    disabled: params.repository.disabled,
+    syncStatus: params.repository.syncStatus,
+    lastSyncedAt: now,
+    selectedByUserId: params.actorUserId,
+  };
+
+  return tx.projectGitHubRepository.upsert({
+    where: { projectId: params.projectId },
+    create: {
+      projectId: params.projectId,
+      ...persistedFields,
+    },
+    update: persistedFields,
+  });
+}
+
+export const projectGitHubRepositoryRepository: ProjectGitHubRepositoryRepository = {
+  async findByProjectId(projectId: string): Promise<ProjectGitHubRepository | null> {
+    return prisma.projectGitHubRepository.findUnique({
+      where: { projectId },
+    });
+  },
+
+  async findLinkedInstallationContext(
+    projectId: string,
+  ): Promise<LinkedProjectInstallationContext | null> {
+    const link = await prisma.projectGitHubInstallation.findUnique({
+      where: { projectId },
+      select: {
+        id: true,
+        githubInstallationId: true,
+        githubInstallation: {
+          select: {
+            githubInstallationId: true,
+            connectedByUserId: true,
+            status: true,
+          },
+        },
+      },
+    });
+
+    if (!link) {
+      return null;
+    }
+
+    return {
+      linkId: link.id,
+      installationDbId: link.githubInstallationId,
+      githubInstallationId: link.githubInstallation.githubInstallationId,
+      connectedByUserId: link.githubInstallation.connectedByUserId,
+      status: link.githubInstallation.status,
+    };
+  },
+
+  async selectRepositoryInTx(
+    tx: Prisma.TransactionClient,
+    params: SelectProjectGitHubRepositoryTxParams,
+  ): Promise<ProjectGitHubRepository> {
+    return persistSelectionInTx(tx, params);
+  },
+
+  async selectRepositorySafely(
+    params: SelectProjectGitHubRepositoryTxParams,
+  ): Promise<ProjectGitHubRepository> {
+    try {
+      return await prisma.$transaction((tx) => persistSelectionInTx(tx, params));
+    } catch (error) {
+      if (isRetryableSerializationOrUniqueError(error)) {
+        return prisma.$transaction((tx) => persistSelectionInTx(tx, params));
+      }
+      throw error;
+    }
+  },
+
+  async clearSelectionByProjectId(projectId: string, actorUserId: string): Promise<void> {
+    await prisma.$transaction(async (tx) => {
+      await lockActiveProjectAndAssertManagePermission(tx, projectId, actorUserId);
+      await tx.projectGitHubRepository.deleteMany({
+        where: { projectId },
+      });
+    });
+  },
+
+  async deleteByProjectIdInTx(tx: Prisma.TransactionClient, projectId: string): Promise<number> {
+    const result = await tx.projectGitHubRepository.deleteMany({
+      where: { projectId },
+    });
+    return result.count;
+  },
+
+  async deleteByInstallationDbIdInTx(
+    tx: Prisma.TransactionClient,
+    installationDbId: string,
+  ): Promise<number> {
+    const result = await tx.projectGitHubRepository.deleteMany({
+      where: {
+        projectGitHubInstallation: {
+          githubInstallationId: installationDbId,
+        },
+      },
+    });
+    return result.count;
+  },
+
+  async syncLifecycleForInstallationInTx(
+    tx: Prisma.TransactionClient,
+    installationDbId: string,
+    installationStatus: GitHubInstallationStatus,
+  ): Promise<void> {
+    const scopeWhere = {
+      projectGitHubInstallation: {
+        githubInstallationId: installationDbId,
+      },
+    };
+
+    if (installationStatus === 'ACTIVE') {
+      await tx.projectGitHubRepository.updateMany({
+        where: {
+          ...scopeWhere,
+          syncStatus: 'INSTALLATION_INACTIVE',
+          disabled: true,
+        },
+        data: { syncStatus: 'DISABLED' },
+      });
+
+      await tx.projectGitHubRepository.updateMany({
+        where: {
+          ...scopeWhere,
+          syncStatus: 'INSTALLATION_INACTIVE',
+          disabled: false,
+          archived: true,
+        },
+        data: { syncStatus: 'ARCHIVED' },
+      });
+
+      await tx.projectGitHubRepository.updateMany({
+        where: {
+          ...scopeWhere,
+          syncStatus: 'INSTALLATION_INACTIVE',
+          disabled: false,
+          archived: false,
+        },
+        data: { syncStatus: 'ACTIVE' },
+      });
+      return;
+    }
+
+    await tx.projectGitHubRepository.updateMany({
+      where: {
+        ...scopeWhere,
+        syncStatus: {
+          in: ['ACTIVE', 'ARCHIVED', 'DISABLED'],
+        },
+      },
+      data: {
+        syncStatus: 'INSTALLATION_INACTIVE',
+      },
+    });
+  },
+};

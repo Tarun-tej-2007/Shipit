@@ -152,8 +152,52 @@ export const paginatedGitHubRepositoriesResponseSchema = z.object({
   discovery: githubDiscoveryTruncationMetaSchema,
 });
 
+export const PROJECT_GITHUB_REPOSITORY_SYNC_STATUSES = [
+  'ACTIVE',
+  'ARCHIVED',
+  'DISABLED',
+  'INACCESSIBLE',
+  'DELETED',
+  'INSTALLATION_INACTIVE',
+] as const;
+
+export const projectGitHubRepositorySyncStatusSchema = z.enum(
+  PROJECT_GITHUB_REPOSITORY_SYNC_STATUSES,
+);
+
+export const selectProjectGitHubRepositorySchema = z.object({
+  repositoryId: githubNumericIdStringSchema,
+});
+
+export const selectedProjectGitHubRepositoryDtoSchema = z.object({
+  id: githubNumericIdStringSchema,
+  name: z.string().min(1),
+  fullName: z.string().min(1),
+  ownerLogin: z.string().min(1),
+  ownerType: githubAccountTypeSchema,
+  description: z.string().nullable(),
+  isPrivate: z.boolean(),
+  defaultBranch: z.string().min(1),
+  htmlUrl: z.string().url(),
+  archived: z.boolean(),
+  disabled: z.boolean(),
+  syncStatus: projectGitHubRepositorySyncStatusSchema,
+});
+
+export const projectGitHubRepositoryConnectionDtoSchema = z.object({
+  projectId: z.string().uuid(),
+  selected: z.boolean(),
+  repository: selectedProjectGitHubRepositoryDtoSchema.nullable(),
+  selectedByUserId: z.string().uuid().nullable(),
+  selectedAt: z.string().datetime().nullable(),
+});
+
 export type GitHubAccountType = z.infer<typeof githubAccountTypeSchema>;
 export type GitHubInstallationStatus = z.infer<typeof githubInstallationStatusSchema>;
+export type GitHubRepositoryVisibility = z.infer<typeof githubRepositoryVisibilitySchema>;
+export type ProjectGitHubRepositorySyncStatus = z.infer<
+  typeof projectGitHubRepositorySyncStatusSchema
+>;
 export type GitHubInstallationIdParam = z.infer<typeof githubInstallationIdParamSchema>;
 export type GitHubInstallationNumericIdParam = z.infer<
   typeof githubInstallationNumericIdParamSchema
@@ -161,7 +205,9 @@ export type GitHubInstallationNumericIdParam = z.infer<
 export type LinkProjectGitHubInstallationInput = z.infer<
   typeof linkProjectGitHubInstallationSchema
 >;
-export type GitHubRepositoryVisibility = z.infer<typeof githubRepositoryVisibilitySchema>;
+export type SelectProjectGitHubRepositoryInput = z.infer<
+  typeof selectProjectGitHubRepositorySchema
+>;
 export type ListInstallationRepositoriesQuery = z.infer<
   typeof listInstallationRepositoriesQuerySchema
 >;

@@ -46,7 +46,7 @@ function isProjectUniqueConstraintError(error: unknown): boolean {
   return true;
 }
 
-async function lockActiveProjectAndAssertManagePermission(
+export async function lockActiveProjectAndAssertManagePermission(
   tx: Prisma.TransactionClient,
   projectId: string,
   actorUserId: string,
@@ -163,6 +163,11 @@ export const projectGitHubInstallationRepository: ProjectGitHubInstallationRepos
   }): Promise<void> {
     await prisma.$transaction(async (tx) => {
       await lockActiveProjectAndAssertManagePermission(tx, params.projectId, params.actorUserId);
+
+      // Remove any project repository selection atomically with the installation unlink
+      await tx.projectGitHubRepository.deleteMany({
+        where: { projectId: params.projectId },
+      });
 
       const existingLink = await tx.projectGitHubInstallation.findUnique({
         where: { projectId: params.projectId },

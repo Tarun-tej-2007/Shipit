@@ -167,7 +167,11 @@ export function createGitHubIntegration(
       deps.discoveryOptions,
     );
   const webhookRepository = deps.webhookRepository ?? gitHubWebhookRepository;
-  const webhookService = new GitHubWebhookService(githubEnv.config, webhookRepository);
+  const webhookService = new GitHubWebhookService(
+    githubEnv.config,
+    webhookRepository,
+    repositoryDiscoveryService,
+  );
 
   return Object.freeze({
     isConfigured: githubEnv.enabled,

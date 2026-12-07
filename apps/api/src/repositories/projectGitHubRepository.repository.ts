@@ -133,6 +133,19 @@ interface LockedProjectRepoRow {
   project_github_installation_id: string;
   github_installation_id: bigint;
   github_repository_id: bigint;
+  last_synced_at: Date | null;
+}
+
+/**
+ * Produces a monotonic TIMESTAMP(3)-compatible millisecond Date strictly greater than
+ * any prior sync timestamp so back-to-back updates within the same millisecond remain ordered.
+ */
+export function nextMonotonicSyncTimestamp(previous?: Date | null): Date {
+  const nowMs = Date.now();
+  if (!(previous instanceof Date) || Number.isNaN(previous.getTime())) {
+    return new Date(nowMs);
+  }
+  return new Date(Math.max(nowMs, previous.getTime() + 1));
 }
 
 async function lockAndValidateLinkedInstallationInTx(
@@ -231,8 +244,13 @@ async function persistSelectionInTx(
     changedMessage: 'Project GitHub installation changed during repository selection; please retry',
   });
 
+  const existingRepo = await tx.projectGitHubRepository.findUnique({
+    where: { projectId: params.projectId },
+    select: { lastSyncedAt: true },
+  });
+
   // Persist or replace verified repository selection atomically
-  const now = new Date();
+  const now = nextMonotonicSyncTimestamp(existingRepo?.lastSyncedAt);
   const persistedFields = {
     projectGitHubInstallationId: lockedLink.id,
     githubInstallationId: params.repository.githubInstallationId,
@@ -281,7 +299,7 @@ async function persistSyncInTx(
 
   // Lock & revalidate the selected repository row
   const lockedRepoRows = await tx.$queryRaw<LockedProjectRepoRow[]>`
-    SELECT id, project_github_installation_id, github_installation_id, github_repository_id
+    SELECT id, project_github_installation_id, github_installation_id, github_repository_id, last_synced_at
     FROM project_github_repositories
     WHERE project_id = ${params.projectId}::uuid
     FOR UPDATE
@@ -307,7 +325,7 @@ async function persistSyncInTx(
     );
   }
 
-  const now = new Date();
+  const now = nextMonotonicSyncTimestamp(lockedRepo.last_synced_at);
   if (params.update.mode === 'inaccessible') {
     return tx.projectGitHubRepository.update({
       where: { id: lockedRepo.id },

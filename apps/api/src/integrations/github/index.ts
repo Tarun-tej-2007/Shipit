@@ -25,10 +25,14 @@ import {
   parseLosslessGitHubJson,
 } from './github.client.js';
 import {
+  extractGitHubRateLimitHeaders,
   GitHubApiError,
+  type GitHubRateLimitHeaders,
+  isGitHubRateLimitError,
   GitHubAuthenticationError,
   GitHubConfigurationError,
   GitHubInstallationConflictError,
+  GitHubInstallationInactiveError,
   GitHubInstallationNotFoundError,
   GitHubInstallationOwnershipError,
   GitHubInstallationPersistenceError,
@@ -38,6 +42,7 @@ import {
   GitHubOAuthDeniedError,
   GitHubOAuthExchangeError,
   GitHubOAuthStateError,
+  GitHubRateLimitError,
   GitHubWebhookAppMismatchError,
   GitHubWebhookHeaderError,
   GitHubWebhookPayloadError,
@@ -57,6 +62,14 @@ import {
   verifyGitHubWebhookSignature,
 } from './github.webhook.js';
 import {
+  DISCOVERY_UPSTREAM_PER_PAGE,
+  type GitHubRepositoryDiscoveryOptions,
+  GitHubRepositoryDiscoveryService,
+  MAX_DISCOVERY_UPSTREAM_PAGES,
+  parseGitHubNextPageFromLinkHeader,
+} from './github.repository-discovery.js';
+import { GitHubInstallationTokenService } from './github.token.js';
+import {
   type CreatedGitHubOAuthState,
   DEFAULT_OAUTH_STATE_TTL_SECONDS,
   type GitHubOAuthStatePayload,
@@ -73,10 +86,13 @@ import type {
   GitHubAuthenticatedUser,
   GitHubHttpMethod,
   GitHubIdentityVerifier,
+  GitHubInstallationAccessToken,
   GitHubInstallationManager,
   GitHubInstallationRecord,
+  GitHubInstallationTokenProvider,
   GitHubIntegrationStatus,
   GitHubOAuthProvider,
+  GitHubRepositoryDiscoveryProvider,
   GitHubRepositorySummary,
   GitHubRequestOptions,
   GitHubUserTokenResult,
@@ -91,6 +107,8 @@ export interface GitHubIntegrationModule {
   readonly stateStore: GitHubOAuthStateStore;
   readonly installationRepository: GitHubInstallationRepository;
   readonly installationService: GitHubInstallationService;
+  readonly installationTokenService: GitHubInstallationTokenProvider;
+  readonly repositoryDiscoveryService: GitHubRepositoryDiscoveryProvider;
   readonly webhookRepository: GitHubWebhookRepository;
   readonly webhookService: GitHubWebhookService;
 }
@@ -103,6 +121,9 @@ export interface CreateGitHubIntegrationDeps {
   readonly identityVerifier?: GitHubIdentityVerifier;
   readonly stateStore?: GitHubOAuthStateStore;
   readonly installationRepository?: GitHubInstallationRepository;
+  readonly installationTokenService?: GitHubInstallationTokenProvider;
+  readonly discoveryOptions?: GitHubRepositoryDiscoveryOptions;
+  readonly repositoryDiscoveryService?: GitHubRepositoryDiscoveryProvider;
   readonly webhookRepository?: GitHubWebhookRepository;
 }
 
@@ -134,6 +155,16 @@ export function createGitHubIntegration(
     identityVerifier,
     installationRepository,
   );
+  const installationTokenService =
+    deps.installationTokenService ??
+    new GitHubInstallationTokenService(authProvider, apiClient, installationRepository);
+  const repositoryDiscoveryService =
+    deps.repositoryDiscoveryService ??
+    new GitHubRepositoryDiscoveryService(
+      apiClient,
+      installationTokenService,
+      deps.discoveryOptions,
+    );
   const webhookRepository = deps.webhookRepository ?? gitHubWebhookRepository;
   const webhookService = new GitHubWebhookService(githubEnv.config, webhookRepository);
 
@@ -146,6 +177,8 @@ export function createGitHubIntegration(
     stateStore,
     installationRepository,
     installationService,
+    installationTokenService,
+    repositoryDiscoveryService,
     webhookRepository,
     webhookService,
   });
@@ -166,6 +199,11 @@ export {
   GitHubIdentityService,
   githubPositiveBigIntSchema,
   GitHubInstallationService,
+  GitHubInstallationTokenService,
+  GitHubRepositoryDiscoveryService,
+  MAX_DISCOVERY_UPSTREAM_PAGES,
+  DISCOVERY_UPSTREAM_PER_PAGE,
+  parseGitHubNextPageFromLinkHeader,
   GitHubWebhookService,
   verifyGitHubWebhookSignature,
   RedisOAuthStateStore,
@@ -179,14 +217,18 @@ export {
   GitHubOAuthExchangeError,
   GitHubInstallationOwnershipError,
   GitHubInstallationConflictError,
+  GitHubInstallationInactiveError,
   GitHubInstallationNotFoundError,
   GitHubInstallationUninstalledError,
   GitHubInstallationPersistenceError,
+  GitHubRateLimitError,
   GitHubWebhookSignatureError,
   GitHubWebhookHeaderError,
   GitHubWebhookPayloadError,
   GitHubWebhookAppMismatchError,
   GitHubApiError,
+  extractGitHubRateLimitHeaders,
+  isGitHubRateLimitError,
   redactGitHubSecrets,
 };
 
@@ -202,6 +244,7 @@ export type {
   GitHubApiResponse,
   GitHubInstallationRecord,
   GitHubRepositorySummary,
+  GitHubInstallationAccessToken,
   GitHubAuthenticatedUser,
   GitHubUserTokenResult,
   GitHubAppAuthProvider,
@@ -209,6 +252,9 @@ export type {
   GitHubOAuthProvider,
   GitHubIdentityVerifier,
   GitHubInstallationManager,
+  GitHubInstallationTokenProvider,
+  GitHubRepositoryDiscoveryProvider,
+  GitHubRepositoryDiscoveryOptions,
   GitHubOAuthStatePayload,
   CreatedGitHubOAuthState,
   GitHubOAuthStateStore,
@@ -218,6 +264,7 @@ export type {
   InitiateInstallationResult,
   GitHubCallbackInput,
   FetchGitHubApiClientOptions,
+  GitHubRateLimitHeaders,
   ParseLosslessGitHubJsonOptions,
   GitHubOAuthServiceOptions,
 };

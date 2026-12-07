@@ -1,8 +1,12 @@
-import { githubInstallationNumericIdParamSchema } from '@shipit/shared';
+import {
+  githubInstallationNumericIdParamSchema,
+  listInstallationRepositoriesQuerySchema,
+} from '@shipit/shared';
 import express, { type NextFunction, type Request, type Response, Router } from 'express';
 import { createGitHubController } from '../controllers/github.controller.js';
 import type {
   GitHubInstallationService,
+  GitHubRepositoryDiscoveryProvider,
   GitHubWebhookService,
 } from '../integrations/github/index.js';
 import { requireAuth } from '../middleware/auth.js';
@@ -34,9 +38,14 @@ function requireJsonWebhookContentType(
 export function createGitHubRouter(
   installationService: GitHubInstallationService,
   webhookService?: GitHubWebhookService,
+  repositoryDiscoveryService?: GitHubRepositoryDiscoveryProvider,
 ): Router {
   const router = Router();
-  const controller = createGitHubController(installationService, webhookService);
+  const controller = createGitHubController(
+    installationService,
+    webhookService,
+    repositoryDiscoveryService,
+  );
   const webhookRawBodyParser = express.raw({
     type: '*/*',
     limit: WEBHOOK_RAW_BODY_LIMIT,
@@ -63,6 +72,15 @@ export function createGitHubRouter(
     requireAuth,
     validateRequest({ params: githubInstallationNumericIdParamSchema }),
     asyncHandler(controller.getInstallation),
+  );
+  router.get(
+    '/installations/:installationId/repositories',
+    requireAuth,
+    validateRequest({
+      params: githubInstallationNumericIdParamSchema,
+      query: listInstallationRepositoriesQuerySchema,
+    }),
+    asyncHandler(controller.listInstallationRepositories),
   );
   router.delete(
     '/installations/:installationId',

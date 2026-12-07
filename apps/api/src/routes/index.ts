@@ -2,6 +2,7 @@ import { Router } from 'express';
 import {
   type GitHubInstallationService,
   gitHubIntegration,
+  type GitHubRepositoryDiscoveryProvider,
   type GitHubWebhookService,
 } from '../integrations/github/index.js';
 import { authRouter } from './auth.routes.js';
@@ -12,6 +13,7 @@ import { projectRouter } from './project.routes.js';
 export interface CreateV1RouterOptions {
   readonly gitHubInstallationService?: GitHubInstallationService;
   readonly gitHubWebhookService?: GitHubWebhookService;
+  readonly gitHubRepositoryDiscoveryService?: GitHubRepositoryDiscoveryProvider;
 }
 
 export function createV1Router(options: CreateV1RouterOptions = {}): Router {
@@ -20,11 +22,16 @@ export function createV1Router(options: CreateV1RouterOptions = {}): Router {
     options.gitHubInstallationService ?? gitHubIntegration.installationService;
   const githubWebhookService =
     options.gitHubWebhookService ?? gitHubIntegration.webhookService;
+  const githubRepositoryDiscoveryService =
+    options.gitHubRepositoryDiscoveryService ?? gitHubIntegration.repositoryDiscoveryService;
 
   router.use('/health', healthRouter);
   router.use('/auth', authRouter);
   router.use('/projects', projectRouter);
-  router.use('/github', createGitHubRouter(githubService, githubWebhookService));
+  router.use(
+    '/github',
+    createGitHubRouter(githubService, githubWebhookService, githubRepositoryDiscoveryService),
+  );
 
   return router;
 }

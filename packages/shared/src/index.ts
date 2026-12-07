@@ -29,19 +29,28 @@ export {
 export {
   GITHUB_ACCOUNT_TYPES,
   GITHUB_INSTALLATION_STATUSES,
+  GITHUB_REPOSITORY_VISIBILITIES,
+  MAX_GITHUB_DISCOVERY_PAGE,
   githubAccountTypeSchema,
   githubInstallationStatusSchema,
+  githubRepositoryVisibilitySchema,
   githubNumericIdStringSchema,
   githubInstallationIdParamSchema,
   githubInstallationNumericIdParamSchema,
   linkProjectGitHubInstallationSchema,
+  listInstallationRepositoriesQuerySchema,
   githubInstallationDtoSchema,
+  githubRepositoryDtoSchema,
+  githubDiscoveryTruncationMetaSchema,
+  paginatedGitHubRepositoriesResponseSchema,
   projectGitHubConnectionDtoSchema,
   type GitHubAccountType,
   type GitHubInstallationStatus,
+  type GitHubRepositoryVisibility,
   type GitHubInstallationIdParam,
   type GitHubInstallationNumericIdParam,
   type LinkProjectGitHubInstallationInput,
+  type ListInstallationRepositoriesQuery,
 } from './schemas/github.schema.js';
 
 export type {
@@ -67,6 +76,9 @@ export type {
   GitHubVerifiedInstallationDTO,
   GitHubVerifiedConnectionDTO,
   GitHubInstallationDTO,
+  GitHubRepositoryDTO,
+  GitHubDiscoveryTruncationMeta,
+  PaginatedGitHubRepositoriesResponse,
   ProjectGitHubConnectionDTO,
   GitHubWebhookAckDTO,
 } from './types/api.js';

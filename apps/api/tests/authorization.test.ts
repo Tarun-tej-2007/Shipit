@@ -14,6 +14,8 @@ const ALL_PERMISSIONS: ProjectPermission[] = [
   'member:read',
   'member:manage',
   'member:manage_owner',
+  'github:read',
+  'github:manage',
 ];
 
 const EXPECTED_MATRIX: Record<ProjectRole, ProjectPermission[]> = {
@@ -25,6 +27,8 @@ const EXPECTED_MATRIX: Record<ProjectRole, ProjectPermission[]> = {
     'member:read',
     'member:manage',
     'member:manage_owner',
+    'github:read',
+    'github:manage',
   ],
   ADMIN: [
     'project:read',
@@ -32,9 +36,11 @@ const EXPECTED_MATRIX: Record<ProjectRole, ProjectPermission[]> = {
     'project:dev_operations',
     'member:read',
     'member:manage',
+    'github:read',
+    'github:manage',
   ],
-  DEVELOPER: ['project:read', 'project:dev_operations', 'member:read'],
-  VIEWER: ['project:read', 'member:read'],
+  DEVELOPER: ['project:read', 'project:dev_operations', 'member:read', 'github:read'],
+  VIEWER: ['project:read', 'member:read', 'github:read'],
 };
 
 describe('authorizationService RBAC permission matrix', () => {

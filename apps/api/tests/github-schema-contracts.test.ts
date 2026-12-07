@@ -3,6 +3,7 @@ import {
   githubAccountTypeSchema,
   githubInstallationDtoSchema,
   githubInstallationIdParamSchema,
+  githubInstallationNumericIdParamSchema,
   githubInstallationStatusSchema,
   githubNumericIdStringSchema,
   linkProjectGitHubInstallationSchema,
@@ -54,11 +55,22 @@ describe('Phase 2.2.3.1 — GitHub Installation Schema, BigInt & Shared Contract
       expect(githubInstallationIdParamSchema.parse({ installationId: validUuid })).toEqual({
         installationId: validUuid,
       });
-      expect(linkProjectGitHubInstallationSchema.parse({ installationId: validUuid })).toEqual({
-        installationId: validUuid,
+      expect(
+        linkProjectGitHubInstallationSchema.parse({ installationId: '9007199254740993' }),
+      ).toEqual({
+        installationId: '9007199254740993',
       });
       expect(() =>
+        linkProjectGitHubInstallationSchema.parse({ installationId: validUuid }),
+      ).toThrow();
+      expect(() =>
         githubInstallationIdParamSchema.parse({ installationId: 'not-a-uuid' }),
+      ).toThrow();
+      expect(
+        githubInstallationNumericIdParamSchema.parse({ installationId: '9007199254740993' }),
+      ).toEqual({ installationId: '9007199254740993' });
+      expect(() =>
+        githubInstallationNumericIdParamSchema.parse({ installationId: '9223372036854775808' }),
       ).toThrow();
     });
 

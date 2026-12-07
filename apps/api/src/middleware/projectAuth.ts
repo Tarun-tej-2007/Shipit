@@ -1,11 +1,15 @@
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import {
   authorizationService,
+  type AuthorizeProjectAccessOptions,
   type ProjectPermission,
 } from '../services/authorization.service.js';
 import { UnauthorizedError } from '../utils/errors.js';
 
-export function requireProjectPermission(permission: ProjectPermission): RequestHandler {
+export function requireProjectPermission(
+  permission: ProjectPermission,
+  options?: AuthorizeProjectAccessOptions,
+): RequestHandler {
   return (req: Request, _res: Response, next: NextFunction): void => {
     if (!req.auth) {
       next(new UnauthorizedError('Authentication required', 'UNAUTHORIZED'));
@@ -19,7 +23,7 @@ export function requireProjectPermission(permission: ProjectPermission): Request
     }
 
     void authorizationService
-      .authorizeProjectAccess(projectId, req.auth.userId, permission)
+      .authorizeProjectAccess(projectId, req.auth.userId, permission, options)
       .then((projectAuth) => {
         req.projectAuth = projectAuth;
         next();

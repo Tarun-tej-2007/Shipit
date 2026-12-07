@@ -1,11 +1,14 @@
-import type { GitHubVerifiedConnectionDTO } from '@shipit/shared';
+import type { GitHubInstallation } from '@prisma/client';
+import type { GitHubInstallationDTO, GitHubVerifiedConnectionDTO } from '@shipit/shared';
 import {
   gitHubInstallationRepository,
   type GitHubInstallationRepository,
 } from '../../repositories/githubInstallation.repository.js';
 import { AppError } from '../../utils/errors.js';
 import {
+  GitHubInstallationNotFoundError,
   GitHubInstallationPersistenceError,
+  GitHubInstallationUninstalledError,
   GitHubNotConfiguredError,
   GitHubOAuthDeniedError,
   GitHubOAuthStateError,
@@ -39,6 +42,43 @@ export type GitHubCallbackInput =
       readonly installationId: bigint;
       readonly setupAction?: string;
     };
+
+function toPermissionsRecord(value: unknown): Record<string, string> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return {};
+  }
+
+  const normalized: Record<string, string> = {};
+  for (const [key, perm] of Object.entries(value)) {
+    if (typeof perm === 'string') {
+      normalized[key] = perm;
+    }
+  }
+  return normalized;
+}
+
+export function toGitHubInstallationDTO(record: GitHubInstallation): GitHubInstallationDTO {
+  return {
+    id: record.id,
+    githubInstallationId: record.githubInstallationId.toString(),
+    appId: record.appId.toString(),
+    accountId: record.accountId.toString(),
+    accountLogin: record.accountLogin,
+    accountType: record.accountType,
+    targetType: record.targetType,
+    repositorySelection: record.repositorySelection,
+    permissions: toPermissionsRecord(record.permissions),
+    status: record.status,
+    connectedByUserId: record.connectedByUserId,
+    connectedGithubUserId: record.connectedGithubUserId.toString(),
+    connectedGithubLogin: record.connectedGithubLogin,
+    suspendedAt: record.suspendedAt ? record.suspendedAt.toISOString() : null,
+    disconnectedAt: record.disconnectedAt ? record.disconnectedAt.toISOString() : null,
+    uninstalledAt: record.uninstalledAt ? record.uninstalledAt.toISOString() : null,
+    createdAt: record.createdAt.toISOString(),
+    updatedAt: record.updatedAt.toISOString(),
+  };
+}
 
 export class GitHubInstallationService implements GitHubInstallationManager {
   private readonly authProvider: GitHubAppAuthProvider;
@@ -173,5 +213,75 @@ export class GitHubInstallationService implements GitHubInstallationManager {
         repositorySelection: verifiedInstallation.repositorySelection,
       },
     };
+  }
+
+  public async listInstallationsForUser(shipitUserId: string): Promise<GitHubInstallationDTO[]> {
+    try {
+      const installations = await this.installationRepository.findByUserId(shipitUserId);
+      return installations.map(toGitHubInstallationDTO);
+    } catch (error) {
+      if (error instanceof AppError) {
+        throw error;
+      }
+      throw new GitHubInstallationPersistenceError(
+        'Failed to retrieve GitHub installations',
+      );
+    }
+  }
+
+  public async getInstallationForUser(
+    shipitUserId: string,
+    githubInstallationId: bigint,
+  ): Promise<GitHubInstallationDTO> {
+    let installation: GitHubInstallation | null;
+    try {
+      installation = await this.installationRepository.findByGitHubInstallationIdAndUserId(
+        githubInstallationId,
+        shipitUserId,
+      );
+    } catch (error) {
+      if (error instanceof AppError) {
+        throw error;
+      }
+      throw new GitHubInstallationPersistenceError(
+        'Failed to retrieve GitHub installation',
+      );
+    }
+
+    if (!installation) {
+      throw new GitHubInstallationNotFoundError();
+    }
+
+    return toGitHubInstallationDTO(installation);
+  }
+
+  public async disconnectInstallationForUser(
+    shipitUserId: string,
+    githubInstallationId: bigint,
+  ): Promise<GitHubInstallationDTO> {
+    try {
+      const result =
+        await this.installationRepository.disconnectByGitHubInstallationIdAndUserId(
+          githubInstallationId,
+          shipitUserId,
+        );
+
+      if (result.outcome === 'not_found') {
+        throw new GitHubInstallationNotFoundError();
+      }
+
+      if (result.outcome === 'uninstalled') {
+        throw new GitHubInstallationUninstalledError();
+      }
+
+      return toGitHubInstallationDTO(result.installation);
+    } catch (error) {
+      if (error instanceof AppError) {
+        throw error;
+      }
+      throw new GitHubInstallationPersistenceError(
+        'Failed to disconnect GitHub installation',
+      );
+    }
   }
 }

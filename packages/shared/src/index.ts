@@ -33,12 +33,14 @@ export {
   githubInstallationStatusSchema,
   githubNumericIdStringSchema,
   githubInstallationIdParamSchema,
+  githubInstallationNumericIdParamSchema,
   linkProjectGitHubInstallationSchema,
   githubInstallationDtoSchema,
   projectGitHubConnectionDtoSchema,
   type GitHubAccountType,
   type GitHubInstallationStatus,
   type GitHubInstallationIdParam,
+  type GitHubInstallationNumericIdParam,
   type LinkProjectGitHubInstallationInput,
 } from './schemas/github.schema.js';
 
@@ -66,4 +68,5 @@ export type {
   GitHubVerifiedConnectionDTO,
   GitHubInstallationDTO,
   ProjectGitHubConnectionDTO,
+  GitHubWebhookAckDTO,
 } from './types/api.js';

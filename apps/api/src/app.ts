@@ -3,19 +3,26 @@ import cors from 'cors';
 import express, { type Express } from 'express';
 import helmet from 'helmet';
 import { corsOptions } from './config/cors.js';
-import type { GitHubInstallationService } from './integrations/github/index.js';
+import type {
+  GitHubInstallationService,
+  GitHubWebhookService,
+} from './integrations/github/index.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { requestIdMiddleware } from './middleware/requestId.js';
 import { requestLoggerMiddleware } from './middleware/requestLogger.js';
 import { createV1Router } from './routes/index.js';
 import { projectRouter } from './routes/project.routes.js';
 
+const GITHUB_WEBHOOK_PATH = '/api/v1/github/webhooks';
+
 export interface CreateAppOptions {
   readonly gitHubInstallationService?: GitHubInstallationService;
+  readonly gitHubWebhookService?: GitHubWebhookService;
 }
 
 export function createApp(options: CreateAppOptions = {}): Express {
   const app = express();
+  const jsonBodyParser = express.json({ limit: '1mb' });
 
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -24,13 +31,22 @@ export function createApp(options: CreateAppOptions = {}): Express {
   app.use(requestLoggerMiddleware);
   app.use(helmet());
   app.use(cors(corsOptions));
-  app.use(express.json({ limit: '1mb' }));
+  app.use((req, res, next) => {
+    // Preserve exact raw request bytes for HMAC-SHA256 verification on GitHub webhooks
+    const normalizedPath = req.path.replace(/\/+$/, '').toLowerCase();
+    if (req.method === 'POST' && normalizedPath === GITHUB_WEBHOOK_PATH) {
+      next();
+      return;
+    }
+    jsonBodyParser(req, res, next);
+  });
   app.use(cookieParser());
 
   app.use(
     '/api/v1',
     createV1Router({
       gitHubInstallationService: options.gitHubInstallationService,
+      gitHubWebhookService: options.gitHubWebhookService,
     }),
   );
   app.use('/api/projects', projectRouter);

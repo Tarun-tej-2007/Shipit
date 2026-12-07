@@ -10,7 +10,9 @@ export type ProjectPermission =
   | 'project:dev_operations'
   | 'member:read'
   | 'member:manage'
-  | 'member:manage_owner';
+  | 'member:manage_owner'
+  | 'github:read'
+  | 'github:manage';
 
 const ROLE_PERMISSIONS: Readonly<Record<ProjectRole, ReadonlySet<ProjectPermission>>> = {
   OWNER: new Set<ProjectPermission>([
@@ -21,6 +23,8 @@ const ROLE_PERMISSIONS: Readonly<Record<ProjectRole, ReadonlySet<ProjectPermissi
     'member:read',
     'member:manage',
     'member:manage_owner',
+    'github:read',
+    'github:manage',
   ]),
   ADMIN: new Set<ProjectPermission>([
     'project:read',
@@ -28,17 +32,21 @@ const ROLE_PERMISSIONS: Readonly<Record<ProjectRole, ReadonlySet<ProjectPermissi
     'project:dev_operations',
     'member:read',
     'member:manage',
+    'github:read',
+    'github:manage',
   ]),
   DEVELOPER: new Set<ProjectPermission>([
     'project:read',
     'project:dev_operations',
     'member:read',
+    'github:read',
   ]),
-  VIEWER: new Set<ProjectPermission>([
-    'project:read',
-    'member:read',
-  ]),
+  VIEWER: new Set<ProjectPermission>(['project:read', 'member:read', 'github:read']),
 };
+
+export interface AuthorizeProjectAccessOptions {
+  readonly hideAccessDeniedAsNotFound?: boolean;
+}
 
 export interface AuthorizedProjectContext {
   projectId: string;
@@ -65,6 +73,7 @@ export const authorizationService = {
     projectId: string,
     userId: string,
     permission: ProjectPermission,
+    options: AuthorizeProjectAccessOptions = {},
   ): Promise<AuthorizedProjectContext> {
     const project = await projectRepository.findActiveById(projectId);
     if (!project) {
@@ -73,6 +82,9 @@ export const authorizationService = {
 
     const membership = await projectMemberRepository.findMembership(projectId, userId);
     if (!membership) {
+      if (options.hideAccessDeniedAsNotFound) {
+        throw new NotFoundError('Project not found', 'PROJECT_NOT_FOUND');
+      }
       throw new ForbiddenError(
         'You do not have access to this project',
         'PROJECT_ACCESS_DENIED',

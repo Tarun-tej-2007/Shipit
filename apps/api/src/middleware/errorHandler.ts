@@ -20,6 +20,15 @@ function isJsonSyntaxError(error: unknown): error is SyntaxError & { status?: nu
   return error instanceof SyntaxError && 'status' in error && error.status === 400;
 }
 
+function isPayloadTooLargeError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    (('type' in error && error.type === 'entity.too.large') ||
+      ('status' in error && error.status === 413))
+  );
+}
+
 export function errorHandler(
   err: unknown,
   req: Request,
@@ -51,6 +60,18 @@ export function errorHandler(
       },
     };
     res.status(400).json(body);
+    return;
+  }
+
+  if (isPayloadTooLargeError(err)) {
+    const body: ApiErrorResponse = {
+      error: {
+        code: 'PAYLOAD_TOO_LARGE',
+        message: 'Request payload exceeds maximum allowed size',
+        requestId,
+      },
+    };
+    res.status(413).json(body);
     return;
   }
 

@@ -36,7 +36,7 @@ function parseLosslessGitHubBigInt(val: unknown): bigint | null {
   return null;
 }
 
-const githubPositiveBigIntSchema = z.unknown().transform((val, ctx): bigint => {
+export const githubPositiveBigIntSchema = z.unknown().transform((val, ctx): bigint => {
   const parsed = parseLosslessGitHubBigInt(val);
   if (parsed === null) {
     ctx.addIssue({

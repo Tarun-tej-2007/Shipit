@@ -32,6 +32,15 @@ enum GitHubWebhookDeliveryOutcome {
   IGNORED_UNKNOWN_INSTALLATION
 }
 
+enum ProjectGitHubRepositorySyncStatus {
+  ACTIVE
+  ARCHIVED
+  DISABLED
+  INACCESSIBLE
+  DELETED
+  INSTALLATION_INACTIVE
+}
+
 model User {
   id           String   @id @default(uuid()) @db.Uuid
   email        String   @unique
@@ -46,6 +55,7 @@ model User {
   projectMemberships               ProjectMember[]
   connectedGitHubInstallations     GitHubInstallation[]        @relation("ConnectedGitHubInstallations")
   linkedProjectGitHubInstallations ProjectGitHubInstallation[] @relation("LinkedProjectGitHubInstallations")
+  selectedProjectGitHubRepositories ProjectGitHubRepository[]  @relation("SelectedProjectGitHubRepositories")
 
   @@map("users")
 }
@@ -86,6 +96,7 @@ model Project {
   owner                  User                       @relation("ProjectOwner", fields: [ownerId], references: [id], onDelete: Cascade)
   members                ProjectMember[]
   githubInstallationLink ProjectGitHubInstallation?
+  githubRepository       ProjectGitHubRepository?
 
   @@index([ownerId])
   @@index([archivedAt])
@@ -150,10 +161,45 @@ model ProjectGitHubInstallation {
   project            Project            @relation(fields: [projectId], references: [id], onDelete: Cascade)
   githubInstallation GitHubInstallation @relation(fields: [githubInstallationId], references: [id], onDelete: Cascade)
   linkedByUser       User               @relation("LinkedProjectGitHubInstallations", fields: [linkedByUserId], references: [id], onDelete: Restrict)
+  selectedRepositories ProjectGitHubRepository[]
 
   @@index([githubInstallationId])
   @@index([linkedByUserId])
   @@map("project_github_installations")
+}
+
+model ProjectGitHubRepository {
+  id                          String                            @id @default(uuid()) @db.Uuid
+  projectId                   String                            @unique @map("project_id") @db.Uuid
+  projectGitHubInstallationId String                            @map("project_github_installation_id") @db.Uuid
+  githubInstallationId        BigInt                            @map("github_installation_id")
+  githubRepositoryId          BigInt                            @map("github_repository_id")
+  ownerLogin                  String                            @map("owner_login")
+  ownerType                   GitHubAccountType                 @map("owner_type")
+  name                        String
+  fullName                    String                            @map("full_name")
+  description                 String?
+  isPrivate                   Boolean                           @map("is_private")
+  defaultBranch               String                            @map("default_branch")
+  htmlUrl                     String                            @map("html_url")
+  archived                    Boolean                           @default(false)
+  disabled                    Boolean                           @default(false)
+  syncStatus                  ProjectGitHubRepositorySyncStatus @default(ACTIVE) @map("sync_status")
+  lastSyncedAt                DateTime                          @map("last_synced_at")
+  selectedByUserId            String                            @map("selected_by_user_id") @db.Uuid
+  createdAt                   DateTime                          @default(now()) @map("created_at")
+  updatedAt                   DateTime                          @updatedAt @map("updated_at")
+
+  project                   Project                   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  projectGitHubInstallation ProjectGitHubInstallation @relation(fields: [projectGitHubInstallationId], references: [id], onDelete: Cascade)
+  selectedByUser            User                      @relation("SelectedProjectGitHubRepositories", fields: [selectedByUserId], references: [id], onDelete: Restrict)
+
+  @@index([projectGitHubInstallationId])
+  @@index([githubInstallationId])
+  @@index([githubRepositoryId])
+  @@index([selectedByUserId])
+  @@index([syncStatus])
+  @@map("project_github_repositories")
 }
 
 model GitHubWebhookDelivery {

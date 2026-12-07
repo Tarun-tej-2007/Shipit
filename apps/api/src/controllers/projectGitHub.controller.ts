@@ -2,9 +2,15 @@ import type {
   ApiSuccessResponse,
   LinkProjectGitHubInstallationInput,
   ProjectGitHubConnectionDTO,
+  ProjectGitHubRepositoryConnectionDTO,
+  SelectProjectGitHubRepositoryInput,
 } from '@shipit/shared';
 import type { Request, Response } from 'express';
 import { projectGitHubInstallationService } from '../services/projectGitHubInstallation.service.js';
+import {
+  projectGitHubRepositoryService as defaultRepositoryService,
+  type ProjectGitHubRepositoryService,
+} from '../services/projectGitHubRepository.service.js';
 import { UnauthorizedError } from '../utils/errors.js';
 
 function getAuthUserId(req: Request): string {
@@ -21,50 +27,105 @@ function getProjectId(req: Request): string {
   return req.projectAuth.projectId;
 }
 
-export const projectGitHubController = {
-  getConnection: async (req: Request, res: Response): Promise<void> => {
-    const projectId = getProjectId(req);
-    const connection = await projectGitHubInstallationService.getConnection(projectId);
+export interface CreateProjectGitHubControllerDeps {
+  readonly installationService?: typeof projectGitHubInstallationService;
+  readonly repositoryService?: ProjectGitHubRepositoryService;
+}
 
-    const payload: ApiSuccessResponse<ProjectGitHubConnectionDTO> = {
-      data: connection,
-      requestId: req.requestId,
-    };
-    res.status(200).json(payload);
-  },
+export function createProjectGitHubController(deps: CreateProjectGitHubControllerDeps = {}) {
+  const installationService = deps.installationService ?? projectGitHubInstallationService;
+  const repositoryService = deps.repositoryService ?? defaultRepositoryService;
 
-  linkInstallation: async (req: Request, res: Response): Promise<void> => {
-    const actorUserId = getAuthUserId(req);
-    const projectId = getProjectId(req);
-    const input = req.body as LinkProjectGitHubInstallationInput;
-    const githubInstallationId = BigInt(input.installationId);
+  return {
+    getConnection: async (req: Request, res: Response): Promise<void> => {
+      const projectId = getProjectId(req);
+      const connection = await installationService.getConnection(projectId);
 
-    const connection = await projectGitHubInstallationService.linkInstallation(
-      projectId,
-      actorUserId,
-      githubInstallationId,
-    );
+      const payload: ApiSuccessResponse<ProjectGitHubConnectionDTO> = {
+        data: connection,
+        requestId: req.requestId,
+      };
+      res.status(200).json(payload);
+    },
 
-    const payload: ApiSuccessResponse<ProjectGitHubConnectionDTO> = {
-      data: connection,
-      requestId: req.requestId,
-    };
-    res.status(200).json(payload);
-  },
+    linkInstallation: async (req: Request, res: Response): Promise<void> => {
+      const actorUserId = getAuthUserId(req);
+      const projectId = getProjectId(req);
+      const input = req.body as LinkProjectGitHubInstallationInput;
+      const githubInstallationId = BigInt(input.installationId);
 
-  unlinkInstallation: async (req: Request, res: Response): Promise<void> => {
-    const actorUserId = getAuthUserId(req);
-    const projectId = getProjectId(req);
+      const connection = await installationService.linkInstallation(
+        projectId,
+        actorUserId,
+        githubInstallationId,
+      );
 
-    const connection = await projectGitHubInstallationService.unlinkInstallation(
-      projectId,
-      actorUserId,
-    );
+      const payload: ApiSuccessResponse<ProjectGitHubConnectionDTO> = {
+        data: connection,
+        requestId: req.requestId,
+      };
+      res.status(200).json(payload);
+    },
 
-    const payload: ApiSuccessResponse<ProjectGitHubConnectionDTO> = {
-      data: connection,
-      requestId: req.requestId,
-    };
-    res.status(200).json(payload);
-  },
-};
+    unlinkInstallation: async (req: Request, res: Response): Promise<void> => {
+      const actorUserId = getAuthUserId(req);
+      const projectId = getProjectId(req);
+
+      const connection = await installationService.unlinkInstallation(
+        projectId,
+        actorUserId,
+      );
+
+      const payload: ApiSuccessResponse<ProjectGitHubConnectionDTO> = {
+        data: connection,
+        requestId: req.requestId,
+      };
+      res.status(200).json(payload);
+    },
+
+    getSelectedRepository: async (req: Request, res: Response): Promise<void> => {
+      const projectId = getProjectId(req);
+      const selection = await repositoryService.getSelectedRepository(projectId);
+
+      const payload: ApiSuccessResponse<ProjectGitHubRepositoryConnectionDTO> = {
+        data: selection,
+        requestId: req.requestId,
+      };
+      res.status(200).json(payload);
+    },
+
+    selectRepository: async (req: Request, res: Response): Promise<void> => {
+      const actorUserId = getAuthUserId(req);
+      const projectId = getProjectId(req);
+      const input = req.body as SelectProjectGitHubRepositoryInput;
+      const repositoryId = BigInt(input.repositoryId);
+
+      const selection = await repositoryService.selectRepository(
+        projectId,
+        actorUserId,
+        repositoryId,
+      );
+
+      const payload: ApiSuccessResponse<ProjectGitHubRepositoryConnectionDTO> = {
+        data: selection,
+        requestId: req.requestId,
+      };
+      res.status(200).json(payload);
+    },
+
+    clearSelectedRepository: async (req: Request, res: Response): Promise<void> => {
+      const actorUserId = getAuthUserId(req);
+      const projectId = getProjectId(req);
+
+      const selection = await repositoryService.clearSelectedRepository(projectId, actorUserId);
+
+      const payload: ApiSuccessResponse<ProjectGitHubRepositoryConnectionDTO> = {
+        data: selection,
+        requestId: req.requestId,
+      };
+      res.status(200).json(payload);
+    },
+  };
+}
+
+export const projectGitHubController = createProjectGitHubController();

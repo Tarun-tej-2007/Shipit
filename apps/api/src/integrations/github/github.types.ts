@@ -128,4 +128,9 @@ export interface GitHubRepositoryDiscoveryProvider {
     installationId: bigint,
     query: ListInstallationRepositoriesQuery,
   ): Promise<PaginatedGitHubRepositoriesResponse>;
+  findInstallationRepositoryById(
+    shipitUserId: string,
+    installationId: bigint,
+    repositoryId: bigint,
+  ): Promise<GitHubRepositorySummary | null>;
 }

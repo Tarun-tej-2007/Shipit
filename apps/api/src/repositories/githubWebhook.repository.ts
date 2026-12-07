@@ -7,6 +7,7 @@ import {
   Prisma,
 } from '@prisma/client';
 import { prisma } from './prisma.js';
+import { projectGitHubRepositoryRepository } from './projectGitHubRepository.repository.js';
 
 export type SupportedInstallationWebhookAction = 'created' | 'suspend' | 'unsuspend' | 'deleted';
 
@@ -297,6 +298,10 @@ export const gitHubWebhookRepository: GitHubWebhookRepository = {
         });
 
         if (params.action === 'deleted') {
+          await projectGitHubRepositoryRepository.deleteByInstallationDbIdInTx(
+            tx,
+            existingInstallation.id,
+          );
           await tx.projectGitHubInstallation.deleteMany({
             where: { githubInstallationId: existingInstallation.id },
           });
@@ -306,6 +311,14 @@ export const gitHubWebhookRepository: GitHubWebhookRepository = {
           where: { id: existingInstallation.id },
           data: buildInstallationWebhookUpdateData(existingInstallation, params),
         });
+
+        if (params.action !== 'deleted') {
+          await projectGitHubRepositoryRepository.syncLifecycleForInstallationInTx(
+            tx,
+            updatedInstallation.id,
+            updatedInstallation.status,
+          );
+        }
 
         await tx.gitHubWebhookDelivery.create({
           data: {

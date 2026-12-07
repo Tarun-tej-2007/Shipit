@@ -5,15 +5,17 @@ import {
   type GitHubRepositoryDiscoveryProvider,
   type GitHubWebhookService,
 } from '../integrations/github/index.js';
+import type { ProjectGitHubRepositoryService } from '../services/projectGitHubRepository.service.js';
 import { authRouter } from './auth.routes.js';
 import { createGitHubRouter } from './github.routes.js';
 import { healthRouter } from './health.routes.js';
-import { projectRouter } from './project.routes.js';
+import { createProjectRouter } from './project.routes.js';
 
 export interface CreateV1RouterOptions {
   readonly gitHubInstallationService?: GitHubInstallationService;
   readonly gitHubWebhookService?: GitHubWebhookService;
   readonly gitHubRepositoryDiscoveryService?: GitHubRepositoryDiscoveryProvider;
+  readonly projectGitHubRepositoryService?: ProjectGitHubRepositoryService;
 }
 
 export function createV1Router(options: CreateV1RouterOptions = {}): Router {
@@ -27,7 +29,13 @@ export function createV1Router(options: CreateV1RouterOptions = {}): Router {
 
   router.use('/health', healthRouter);
   router.use('/auth', authRouter);
-  router.use('/projects', projectRouter);
+  router.use(
+    '/projects',
+    createProjectRouter({
+      gitHubRepositoryDiscoveryService: options.gitHubRepositoryDiscoveryService,
+      projectGitHubRepositoryService: options.projectGitHubRepositoryService,
+    }),
+  );
   router.use(
     '/github',
     createGitHubRouter(githubService, githubWebhookService, githubRepositoryDiscoveryService),

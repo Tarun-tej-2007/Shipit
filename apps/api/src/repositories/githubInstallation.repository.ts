@@ -6,6 +6,7 @@ import {
 } from '@prisma/client';
 import { GitHubInstallationConflictError } from '../integrations/github/github.errors.js';
 import { prisma } from './prisma.js';
+import { projectGitHubRepositoryRepository } from './projectGitHubRepository.repository.js';
 
 export interface PersistVerifiedGitHubInstallationParams {
   readonly githubInstallationId: bigint;
@@ -131,10 +132,18 @@ async function executeVerifiedUpsertTx(
         throw new GitHubInstallationConflictError();
       }
 
-      return tx.gitHubInstallation.update({
+      const updated = await tx.gitHubInstallation.update({
         where: { id: existing.id },
         data: verifiedFields,
       });
+
+      await projectGitHubRepositoryRepository.syncLifecycleForInstallationInTx(
+        tx,
+        updated.id,
+        updated.status,
+      );
+
+      return updated;
     }
 
     return tx.gitHubInstallation.create({
@@ -239,6 +248,12 @@ export const gitHubInstallationRepository: GitHubInstallationRepository = {
         },
       });
 
+      await projectGitHubRepositoryRepository.syncLifecycleForInstallationInTx(
+        tx,
+        updated.id,
+        updated.status,
+      );
+
       return { outcome: 'disconnected', installation: updated };
     });
   },
@@ -247,14 +262,31 @@ export const gitHubInstallationRepository: GitHubInstallationRepository = {
     id: string,
     params: UpdateGitHubInstallationLifecycleParams,
   ): Promise<GitHubInstallation> {
-    return prisma.gitHubInstallation.update({
-      where: { id },
-      data: {
-        status: params.status,
-        ...(params.suspendedAt !== undefined ? { suspendedAt: params.suspendedAt } : {}),
-        ...(params.disconnectedAt !== undefined ? { disconnectedAt: params.disconnectedAt } : {}),
-        ...(params.uninstalledAt !== undefined ? { uninstalledAt: params.uninstalledAt } : {}),
-      },
+    return prisma.$transaction(async (tx) => {
+      await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id
+        FROM github_installations
+        WHERE id = ${id}::uuid
+        FOR UPDATE
+      `;
+
+      const updated = await tx.gitHubInstallation.update({
+        where: { id },
+        data: {
+          status: params.status,
+          ...(params.suspendedAt !== undefined ? { suspendedAt: params.suspendedAt } : {}),
+          ...(params.disconnectedAt !== undefined ? { disconnectedAt: params.disconnectedAt } : {}),
+          ...(params.uninstalledAt !== undefined ? { uninstalledAt: params.uninstalledAt } : {}),
+        },
+      });
+
+      await projectGitHubRepositoryRepository.syncLifecycleForInstallationInTx(
+        tx,
+        updated.id,
+        updated.status,
+      );
+
+      return updated;
     });
   },
 };

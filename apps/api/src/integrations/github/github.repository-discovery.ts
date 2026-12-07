@@ -160,8 +160,10 @@ export class GitHubRepositoryDiscoveryService implements GitHubRepositoryDiscove
   private async fetchInstallationRepositoriesPageCollection(
     shipitUserId: string,
     installationId: bigint,
+    targetRepositoryId?: bigint,
   ): Promise<{
     repositories: GitHubRepositorySummary[];
+    matchedRepository: GitHubRepositorySummary | null;
     truncated: boolean;
     fetchedPages: number;
     upstreamTotalCount: number;
@@ -173,6 +175,7 @@ export class GitHubRepositoryDiscoveryService implements GitHubRepositoryDiscove
 
     const collected: GitHubRepositorySummary[] = [];
     const seenIds = new Set<bigint>();
+    let matchedRepository: GitHubRepositorySummary | null = null;
     let currentPage = 1;
     let fetchedPages = 0;
     let truncated = false;
@@ -215,7 +218,7 @@ export class GitHubRepositoryDiscoveryService implements GitHubRepositoryDiscove
           continue;
         }
         seenIds.add(repo.id);
-        collected.push({
+        const summary: GitHubRepositorySummary = {
           id: repo.id,
           nodeId: repo.node_id,
           name: repo.name,
@@ -228,7 +231,18 @@ export class GitHubRepositoryDiscoveryService implements GitHubRepositoryDiscove
           htmlUrl: repo.html_url,
           archived: repo.archived,
           disabled: repo.disabled,
-        });
+        };
+        collected.push(summary);
+
+        if (targetRepositoryId !== undefined && summary.id === targetRepositoryId) {
+          matchedRepository = summary;
+          break;
+        }
+      }
+
+      if (matchedRepository !== null) {
+        truncated = false;
+        break;
       }
 
       let nextFromLink: number | null;
@@ -291,10 +305,24 @@ export class GitHubRepositoryDiscoveryService implements GitHubRepositoryDiscove
 
     return {
       repositories: collected,
+      matchedRepository,
       truncated,
       fetchedPages,
       upstreamTotalCount,
     };
+  }
+
+  public async findInstallationRepositoryById(
+    shipitUserId: string,
+    installationId: bigint,
+    repositoryId: bigint,
+  ): Promise<GitHubRepositorySummary | null> {
+    const { matchedRepository } = await this.fetchInstallationRepositoriesPageCollection(
+      shipitUserId,
+      installationId,
+      repositoryId,
+    );
+    return matchedRepository;
   }
 
   public async listInstallationRepositories(

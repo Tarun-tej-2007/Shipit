@@ -122,6 +122,13 @@ export interface GitHubInstallationTokenProvider {
   ): Promise<GitHubInstallationAccessToken>;
 }
 
+export interface GitHubInstallationRepositoryLookupResult {
+  readonly repository: GitHubRepositorySummary | null;
+  readonly truncated: boolean;
+  readonly fetchedPages: number;
+  readonly upstreamTotalCount: number;
+}
+
 export interface GitHubRepositoryDiscoveryProvider {
   listInstallationRepositories(
     shipitUserId: string,
@@ -133,4 +140,9 @@ export interface GitHubRepositoryDiscoveryProvider {
     installationId: bigint,
     repositoryId: bigint,
   ): Promise<GitHubRepositorySummary | null>;
+  inspectInstallationRepositoryById(
+    shipitUserId: string,
+    installationId: bigint,
+    repositoryId: bigint,
+  ): Promise<GitHubInstallationRepositoryLookupResult>;
 }

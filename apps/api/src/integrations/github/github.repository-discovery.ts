@@ -8,6 +8,7 @@ import { GitHubApiError, mapUpstreamGitHubError } from './github.errors.js';
 import { githubPositiveBigIntSchema } from './github.identity.js';
 import type {
   GitHubApiClient,
+  GitHubInstallationRepositoryLookupResult,
   GitHubInstallationTokenProvider,
   GitHubRepositoryDiscoveryProvider,
   GitHubRepositorySummary,
@@ -312,17 +313,36 @@ export class GitHubRepositoryDiscoveryService implements GitHubRepositoryDiscove
     };
   }
 
+  public async inspectInstallationRepositoryById(
+    shipitUserId: string,
+    installationId: bigint,
+    repositoryId: bigint,
+  ): Promise<GitHubInstallationRepositoryLookupResult> {
+    const { matchedRepository, truncated, fetchedPages, upstreamTotalCount } =
+      await this.fetchInstallationRepositoriesPageCollection(
+        shipitUserId,
+        installationId,
+        repositoryId,
+      );
+    return {
+      repository: matchedRepository,
+      truncated,
+      fetchedPages,
+      upstreamTotalCount,
+    };
+  }
+
   public async findInstallationRepositoryById(
     shipitUserId: string,
     installationId: bigint,
     repositoryId: bigint,
   ): Promise<GitHubRepositorySummary | null> {
-    const { matchedRepository } = await this.fetchInstallationRepositoriesPageCollection(
+    const lookup = await this.inspectInstallationRepositoryById(
       shipitUserId,
       installationId,
       repositoryId,
     );
-    return matchedRepository;
+    return lookup.repository;
   }
 
   public async listInstallationRepositories(

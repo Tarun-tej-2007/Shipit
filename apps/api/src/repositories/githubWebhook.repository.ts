@@ -5,11 +5,73 @@ import {
   type GitHubWebhookDelivery,
   type GitHubWebhookDeliveryOutcome,
   Prisma,
+  type ProjectGitHubRepositorySyncStatus,
 } from '@prisma/client';
+import { GitHubWebhookAppMismatchError } from '../integrations/github/github.errors.js';
+import type { GitHubRepositorySummary } from '../integrations/github/github.types.js';
 import { prisma } from './prisma.js';
-import { projectGitHubRepositoryRepository } from './projectGitHubRepository.repository.js';
+import {
+  nextMonotonicSyncTimestamp,
+  projectGitHubRepositoryRepository,
+} from './projectGitHubRepository.repository.js';
 
 export type SupportedInstallationWebhookAction = 'created' | 'suspend' | 'unsuspend' | 'deleted';
+export type SupportedRepositoryWebhookAction =
+  | 'renamed'
+  | 'edited'
+  | 'archived'
+  | 'unarchived'
+  | 'deleted';
+export type SupportedInstallationRepositoriesWebhookAction = 'added' | 'removed';
+
+export interface MatchedSelectedRepositoryState {
+  readonly id: string;
+  readonly projectId: string;
+  readonly githubRepositoryId: bigint;
+  readonly syncStatus: ProjectGitHubRepositorySyncStatus;
+  readonly lastSyncedAt: Date;
+}
+
+export type PrepareRepositoryWebhookSyncResult =
+  | {
+      readonly status: 'deduplicated';
+      readonly outcome: GitHubWebhookDeliveryOutcome;
+    }
+  | {
+      readonly status: 'ignored_unknown';
+    }
+  | {
+      readonly status: 'ready';
+      readonly installationId: string;
+      readonly installationStatus: GitHubInstallationStatus;
+      readonly connectedByUserId: string;
+      readonly matchedSelections: readonly MatchedSelectedRepositoryState[];
+    };
+
+export type ReconciledRepositoryUpdate = {
+  readonly repositoryId: bigint;
+  readonly expectedLastSyncedAtByRowId: Readonly<Record<string, number>>;
+  readonly state:
+    | { readonly kind: 'found'; readonly repository: GitHubRepositorySummary }
+    | { readonly kind: 'absent' };
+};
+
+export interface ProcessRepositoryLifecycleWebhookParams {
+  readonly deliveryId: string;
+  readonly event: 'repository' | 'installation_repositories';
+  readonly action: string;
+  readonly githubInstallationId: bigint;
+  readonly expectedAppId: bigint;
+  readonly payload:
+    | {
+        readonly mode: 'deleted';
+        readonly repositoryId: bigint;
+      }
+    | {
+        readonly mode: 'reconcile';
+        readonly updates: readonly ReconciledRepositoryUpdate[];
+      };
+}
 
 export interface ProcessInstallationWebhookEventParams {
   readonly deliveryId: string;
@@ -48,6 +110,15 @@ export interface GitHubWebhookRepository {
   }): Promise<ProcessWebhookDeliveryResult>;
   processInstallationEvent(
     params: ProcessInstallationWebhookEventParams,
+  ): Promise<ProcessWebhookDeliveryResult>;
+  prepareRepositoryWebhookSync(params: {
+    deliveryId: string;
+    githubInstallationId: bigint;
+    expectedAppId: bigint;
+    targetRepositoryIds: readonly bigint[];
+  }): Promise<PrepareRepositoryWebhookSyncResult>;
+  processRepositoryLifecycleEvent(
+    params: ProcessRepositoryLifecycleWebhookParams,
   ): Promise<ProcessWebhookDeliveryResult>;
 }
 
@@ -334,6 +405,259 @@ export const gitHubWebhookRepository: GitHubWebhookRepository = {
           deduplicated: false,
           outcome: 'PROCESSED',
           installation: updatedInstallation,
+        };
+      });
+    } catch (error) {
+      if (isUniqueConstraintOnDeliveryId(error)) {
+        const duplicate = await resolveDuplicateDelivery(params.deliveryId);
+        if (duplicate) {
+          return duplicate;
+        }
+      }
+      throw error;
+    }
+  },
+
+  async prepareRepositoryWebhookSync(params: {
+    deliveryId: string;
+    githubInstallationId: bigint;
+    expectedAppId: bigint;
+    targetRepositoryIds: readonly bigint[];
+  }): Promise<PrepareRepositoryWebhookSyncResult> {
+    const existingDelivery = await prisma.gitHubWebhookDelivery.findUnique({
+      where: { deliveryId: params.deliveryId },
+    });
+    if (existingDelivery) {
+      return {
+        status: 'deduplicated',
+        outcome: existingDelivery.outcome,
+      };
+    }
+
+    const installation = await prisma.gitHubInstallation.findUnique({
+      where: { githubInstallationId: params.githubInstallationId },
+      select: {
+        id: true,
+        appId: true,
+        status: true,
+        connectedByUserId: true,
+      },
+    });
+
+    if (!installation) {
+      return { status: 'ignored_unknown' };
+    }
+
+    if (installation.appId !== params.expectedAppId) {
+      throw new GitHubWebhookAppMismatchError();
+    }
+
+    if (params.targetRepositoryIds.length === 0) {
+      return {
+        status: 'ready',
+        installationId: installation.id,
+        installationStatus: installation.status,
+        connectedByUserId: installation.connectedByUserId,
+        matchedSelections: [],
+      };
+    }
+
+    const matchedRows = await prisma.projectGitHubRepository.findMany({
+      where: {
+        githubInstallationId: params.githubInstallationId,
+        githubRepositoryId: { in: [...params.targetRepositoryIds] },
+        projectGitHubInstallation: {
+          githubInstallationId: installation.id,
+        },
+      },
+      select: {
+        id: true,
+        projectId: true,
+        githubRepositoryId: true,
+        syncStatus: true,
+        lastSyncedAt: true,
+      },
+    });
+
+    return {
+      status: 'ready',
+      installationId: installation.id,
+      installationStatus: installation.status,
+      connectedByUserId: installation.connectedByUserId,
+      matchedSelections: matchedRows,
+    };
+  },
+
+  async processRepositoryLifecycleEvent(
+    params: ProcessRepositoryLifecycleWebhookParams,
+  ): Promise<ProcessWebhookDeliveryResult> {
+    try {
+      return await prisma.$transaction(async (tx) => {
+        await acquireDeliveryLock(tx, params.deliveryId);
+
+        const existingDelivery = await tx.gitHubWebhookDelivery.findUnique({
+          where: { deliveryId: params.deliveryId },
+        });
+        if (existingDelivery) {
+          return {
+            deduplicated: true,
+            outcome: existingDelivery.outcome,
+          };
+        }
+
+        const lockedRows = await tx.$queryRaw<Array<{ id: string }>>`
+          SELECT id
+          FROM github_installations
+          WHERE github_installation_id = ${params.githubInstallationId}
+          FOR UPDATE
+        `;
+
+        const lockedRow = lockedRows[0];
+        if (!lockedRow) {
+          await tx.gitHubWebhookDelivery.create({
+            data: {
+              deliveryId: params.deliveryId,
+              event: params.event,
+              action: params.action,
+              githubInstallationId: params.githubInstallationId,
+              outcome: 'IGNORED_UNKNOWN_INSTALLATION',
+            },
+          });
+
+          return {
+            deduplicated: false,
+            outcome: 'IGNORED_UNKNOWN_INSTALLATION',
+            installation: null,
+          };
+        }
+
+        const existingInstallation = await tx.gitHubInstallation.findUniqueOrThrow({
+          where: { id: lockedRow.id },
+        });
+
+        if (existingInstallation.appId !== params.expectedAppId) {
+          throw new GitHubWebhookAppMismatchError();
+        }
+
+        if (params.payload.mode === 'deleted') {
+          if (existingInstallation.status !== 'UNINSTALLED') {
+            const lockedRepoRows = await tx.$queryRaw<
+              Array<{ id: string; last_synced_at: Date | null }>
+            >`
+              SELECT id, last_synced_at
+              FROM project_github_repositories
+              WHERE project_github_installation_id IN (
+                SELECT id
+                FROM project_github_installations
+                WHERE github_installation_id = ${existingInstallation.id}::uuid
+              )
+                AND github_installation_id = ${existingInstallation.githubInstallationId}
+                AND github_repository_id = ${params.payload.repositoryId}
+              FOR UPDATE
+            `;
+
+            for (const row of lockedRepoRows) {
+              await tx.projectGitHubRepository.update({
+                where: { id: row.id },
+                data: {
+                  syncStatus: 'DELETED',
+                  lastSyncedAt: nextMonotonicSyncTimestamp(row.last_synced_at),
+                },
+              });
+            }
+          }
+        } else if (existingInstallation.status === 'ACTIVE') {
+          for (const repoUpdate of params.payload.updates) {
+            const lockedRepoRows = await tx.$queryRaw<
+              Array<{
+                id: string;
+                sync_status: ProjectGitHubRepositorySyncStatus;
+                last_synced_at: Date | null;
+              }>
+            >`
+              SELECT id, sync_status, last_synced_at
+              FROM project_github_repositories
+              WHERE project_github_installation_id IN (
+                SELECT id
+                FROM project_github_installations
+                WHERE github_installation_id = ${existingInstallation.id}::uuid
+              )
+                AND github_installation_id = ${existingInstallation.githubInstallationId}
+                AND github_repository_id = ${repoUpdate.repositoryId}
+              FOR UPDATE
+            `;
+
+            for (const row of lockedRepoRows) {
+              if (row.sync_status === 'DELETED') {
+                continue;
+              }
+
+              const rowMs =
+                row.last_synced_at instanceof Date && !Number.isNaN(row.last_synced_at.getTime())
+                  ? row.last_synced_at.getTime()
+                  : null;
+              const expectedMs = repoUpdate.expectedLastSyncedAtByRowId[row.id];
+              if (expectedMs !== undefined && rowMs !== expectedMs) {
+                // Skip if a newer manual sync or selection updated this row during in-flight discovery
+                continue;
+              }
+
+              const nextSyncAt = nextMonotonicSyncTimestamp(row.last_synced_at);
+
+              if (repoUpdate.state.kind === 'absent') {
+                await tx.projectGitHubRepository.update({
+                  where: { id: row.id },
+                  data: {
+                    syncStatus: 'INACCESSIBLE',
+                    lastSyncedAt: nextSyncAt,
+                  },
+                });
+              } else {
+                const verified = repoUpdate.state.repository;
+                const derivedStatus: ProjectGitHubRepositorySyncStatus = verified.disabled
+                  ? 'DISABLED'
+                  : verified.archived
+                    ? 'ARCHIVED'
+                    : 'ACTIVE';
+
+                await tx.projectGitHubRepository.update({
+                  where: { id: row.id },
+                  data: {
+                    githubInstallationId: existingInstallation.githubInstallationId,
+                    githubRepositoryId: verified.id,
+                    ownerLogin: verified.ownerLogin,
+                    ownerType: verified.ownerType,
+                    name: verified.name,
+                    fullName: verified.fullName,
+                    description: verified.description,
+                    isPrivate: verified.isPrivate,
+                    defaultBranch: verified.defaultBranch,
+                    htmlUrl: verified.htmlUrl,
+                    archived: verified.archived,
+                    disabled: verified.disabled,
+                    syncStatus: derivedStatus,
+                    lastSyncedAt: nextSyncAt,
+                  },
+                });
+              }
+            }
+          }
+        }
+
+        await tx.gitHubWebhookDelivery.create({
+          data: {
+            deliveryId: params.deliveryId,
+            event: params.event,
+            action: params.action,
+            githubInstallationId: params.githubInstallationId,
+            outcome: 'PROCESSED',
+          },
+        });
+
+        return {
+          deduplicated: false,
+          outcome: 'PROCESSED',
+          installation: existingInstallation,
         };
       });
     } catch (error) {

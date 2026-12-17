@@ -1,0 +1,407 @@
+import { z } from 'zod';
+import { githubNumericIdStringSchema } from './github.schema.js';
+
+export const DEPLOYMENT_FRAMEWORKS = [
+  'NONE',
+  'NEXTJS',
+  'VITE',
+  'REACT',
+  'NODE',
+  'EXPRESS',
+  'NESTJS',
+  'FASTAPI',
+  'DJANGO',
+  'GO',
+  'RUST',
+  'DOCKER',
+  'STATIC',
+  'CUSTOM',
+] as const;
+
+export const DEPLOYMENT_RUNTIMES = [
+  'NODEJS',
+  'PYTHON',
+  'GO',
+  'RUST',
+  'DOCKER',
+  'STATIC',
+  'CUSTOM',
+] as const;
+
+export const DEPLOYMENT_PACKAGE_MANAGERS = [
+  'NPM',
+  'PNPM',
+  'YARN',
+  'BUN',
+  'PIP',
+  'POETRY',
+  'UV',
+  'GO',
+  'CARGO',
+  'NONE',
+] as const;
+
+export const PROJECT_ENVIRONMENT_TYPES = ['DEVELOPMENT', 'PREVIEW', 'PRODUCTION'] as const;
+
+export const RESERVED_ENVIRONMENT_VARIABLE_NAMES = [
+  'PATH',
+  'HOME',
+  'USER',
+  'SHELL',
+  'TERM',
+  'PWD',
+  'HOST',
+  'PORT',
+  'IFS',
+  'LD_PRELOAD',
+  'LD_LIBRARY_PATH',
+  'DYLD_INSERT_LIBRARIES',
+  'DYLD_LIBRARY_PATH',
+  'NODE_ENV',
+  'NODE_OPTIONS',
+  'PYTHONPATH',
+  'GOPATH',
+  'RUSTFLAGS',
+  'DATABASE_URL',
+  'TEST_DATABASE_URL',
+  'REDIS_URL',
+  'JWT_ACCESS_SECRET',
+  'ENV_VAR_ENCRYPTION_KEY',
+  'ENV_VAR_ENCRYPTION_KEYS',
+  'ENV_VAR_ENCRYPTION_PREVIOUS_KEYS',
+  'GITHUB_APP_ID',
+  'GITHUB_APP_CLIENT_ID',
+  'GITHUB_APP_CLIENT_SECRET',
+  'GITHUB_APP_PRIVATE_KEY',
+  'GITHUB_APP_WEBHOOK_SECRET',
+] as const;
+
+const RESERVED_ENV_NAME_SET = new Set<string>(RESERVED_ENVIRONMENT_VARIABLE_NAMES);
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
+const VALID_RELATIVE_PATH_CHAR_PATTERN = /^[A-Za-z0-9._/@-]+$/;
+const VALID_RUNTIME_VERSION_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,31}$/;
+const VALID_ENV_VAR_KEY_PATTERN = /^[A-Z][A-Z0-9_]{0,127}$/;
+
+function isSafeRelativePath(value: string, allowDotRoot: boolean): boolean {
+  if (value.length === 0 || CONTROL_CHAR_PATTERN.test(value)) {
+    return false;
+  }
+  if (value.startsWith('/') || value.includes('\\') || value.includes('//')) {
+    return false;
+  }
+  if (!VALID_RELATIVE_PATH_CHAR_PATTERN.test(value)) {
+    return false;
+  }
+  if (value === '.') {
+    return allowDotRoot;
+  }
+  const normalized = value.replace(/\/+$/, '');
+  if (normalized.length === 0) {
+    return false;
+  }
+  const segments = normalized.split('/');
+  for (const seg of segments) {
+    if (seg.length === 0 || seg === '.' || seg === '..') {
+      return false;
+    }
+  }
+  return true;
+}
+
+export const deploymentFrameworkSchema = z.enum(DEPLOYMENT_FRAMEWORKS);
+export const deploymentRuntimeSchema = z.enum(DEPLOYMENT_RUNTIMES);
+export const deploymentPackageManagerSchema = z.enum(DEPLOYMENT_PACKAGE_MANAGERS);
+export const projectEnvironmentTypeSchema = z.enum(PROJECT_ENVIRONMENT_TYPES);
+
+export const deploymentRootDirectorySchema = z
+  .string()
+  .trim()
+  .min(1, 'Root directory cannot be empty')
+  .max(200, 'Root directory must not exceed 200 characters')
+  .refine((val) => isSafeRelativePath(val, true), {
+    message: 'Root directory must be a safe relative path without traversal segments or leading slashes',
+  });
+
+export const deploymentOutputDirectorySchema = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? null : value),
+  z
+    .string()
+    .trim()
+    .max(200, 'Output directory must not exceed 200 characters')
+    .refine((val) => isSafeRelativePath(val, false), {
+      message:
+        'Output directory must be a safe relative path without traversal segments or leading slashes',
+    })
+    .nullable(),
+);
+
+export const deploymentCommandSchema = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? null : value),
+  z
+    .string()
+    .trim()
+    .max(300, 'Command must not exceed 300 characters')
+    .refine((val) => !CONTROL_CHAR_PATTERN.test(val), {
+      message: 'Command cannot contain newlines or control characters',
+    })
+    .nullable(),
+);
+
+export const deploymentRuntimeVersionSchema = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? null : value),
+  z
+    .string()
+    .trim()
+    .regex(
+      VALID_RUNTIME_VERSION_PATTERN,
+      'Runtime version may only contain letters, digits, dots, underscores, plus, or hyphens (max 32 chars)',
+    )
+    .nullable(),
+);
+
+const buildMetadataValueSchema = z.union([
+  z
+    .string()
+    .max(256, 'Metadata string value must not exceed 256 characters')
+    .refine((val) => !val.includes('\0'), 'Metadata value cannot contain null bytes'),
+  z.number().finite('Metadata numeric value must be finite'),
+  z.boolean(),
+  z.null(),
+]);
+
+export const deploymentBuildMetadataSchema = z
+  .record(
+    z
+      .string()
+      .trim()
+      .min(1, 'Metadata key cannot be empty')
+      .max(64, 'Metadata key must not exceed 64 characters')
+      .regex(/^[A-Za-z0-9_.-]+$/, 'Metadata key contains invalid characters')
+      .refine(
+        (key) => key !== '__proto__' && key !== 'constructor' && key !== 'prototype',
+        'Disallowed metadata key',
+      ),
+    buildMetadataValueSchema,
+  )
+  .refine((obj) => Object.keys(obj).length <= 32, {
+    message: 'Build metadata cannot exceed 32 entries',
+  });
+
+export const deploymentConfigFieldsSchema = z.object({
+  framework: deploymentFrameworkSchema,
+  runtime: deploymentRuntimeSchema,
+  runtimeVersion: deploymentRuntimeVersionSchema,
+  packageManager: deploymentPackageManagerSchema.nullable(),
+  installCommand: deploymentCommandSchema,
+  buildCommand: deploymentCommandSchema,
+  startCommand: deploymentCommandSchema,
+  rootDirectory: deploymentRootDirectorySchema,
+  outputDirectory: deploymentOutputDirectorySchema,
+  buildMetadata: deploymentBuildMetadataSchema,
+});
+
+export const updateProjectDeploymentConfigSchema = deploymentConfigFieldsSchema
+  .partial()
+  .refine((data) => Object.values(data).some((val) => val !== undefined), {
+    message: 'At least one deployment configuration field must be provided',
+  });
+
+export const environmentDeploymentOverridesSchema = z
+  .object({
+    runtimeVersion: deploymentRuntimeVersionSchema.optional(),
+    installCommand: deploymentCommandSchema.optional(),
+    buildCommand: deploymentCommandSchema.optional(),
+    startCommand: deploymentCommandSchema.optional(),
+    rootDirectory: deploymentRootDirectorySchema.optional(),
+    outputDirectory: deploymentOutputDirectorySchema.optional(),
+  })
+  .strict();
+
+export const projectEnvironmentSlugSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .min(2, 'Environment slug must be at least 2 characters long')
+  .max(48, 'Environment slug must not exceed 48 characters')
+  .regex(
+    /^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$/,
+    'Environment slug may only contain lowercase letters, numbers, and hyphens',
+  );
+
+const environmentBranchSchema = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? null : value),
+  z
+    .string()
+    .trim()
+    .min(1)
+    .max(100, 'Branch name must not exceed 100 characters')
+    .regex(/^[a-zA-Z0-9._/-]+$/, 'Branch name contains invalid characters')
+    .nullable(),
+);
+
+export const createProjectEnvironmentSchema = z.object({
+  type: projectEnvironmentTypeSchema,
+  name: z
+    .string()
+    .trim()
+    .min(2, 'Environment name must be at least 2 characters long')
+    .max(64, 'Environment name must not exceed 64 characters'),
+  slug: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    projectEnvironmentSlugSchema.optional(),
+  ),
+  description: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? null : value),
+    z.string().trim().max(300, 'Description must not exceed 300 characters').nullable().optional(),
+  ),
+  branch: environmentBranchSchema.optional(),
+  autoDeploy: z.boolean().optional().default(false),
+  isDefault: z.boolean().optional(),
+  deploymentConfigOverrides: environmentDeploymentOverridesSchema.optional().default({}),
+});
+
+export const updateProjectEnvironmentSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(2, 'Environment name must be at least 2 characters long')
+      .max(64, 'Environment name must not exceed 64 characters')
+      .optional(),
+    description: z.preprocess(
+      (value) => (typeof value === 'string' && value.trim() === '' ? null : value),
+      z.string().trim().max(300, 'Description must not exceed 300 characters').nullable().optional(),
+    ),
+    branch: environmentBranchSchema.optional(),
+    autoDeploy: z.boolean().optional(),
+    isDefault: z.boolean().optional(),
+    deploymentConfigOverrides: environmentDeploymentOverridesSchema.optional(),
+  })
+  .refine((data) => Object.values(data).some((val) => val !== undefined), {
+    message: 'At least one environment field must be provided to update',
+  });
+
+export const projectEnvironmentParamsSchema = z.object({
+  projectId: z.string().uuid('Invalid project ID'),
+  environmentId: z.string().uuid('Invalid environment ID'),
+});
+
+export const projectEnvironmentVariableParamsSchema = z.object({
+  projectId: z.string().uuid('Invalid project ID'),
+  environmentId: z.string().uuid('Invalid environment ID'),
+  variableId: z.string().uuid('Invalid environment variable ID'),
+});
+
+export const environmentVariableKeySchema = z
+  .string()
+  .trim()
+  .regex(
+    VALID_ENV_VAR_KEY_PATTERN,
+    'Variable name must start with A-Z and contain only uppercase letters, digits, and underscores (max 128 chars)',
+  )
+  .refine((key) => !key.startsWith('SHIPIT_'), {
+    message: 'Variable names starting with SHIPIT_ are reserved for platform internals',
+  })
+  .refine((key) => !RESERVED_ENV_NAME_SET.has(key), {
+    message: 'This environment variable name is reserved by the platform or runtime',
+  });
+
+export const environmentVariableValueSchema = z
+  .string()
+  .max(16_384, 'Variable value must not exceed 16384 characters')
+  .refine((val) => !val.includes('\0'), {
+    message: 'Variable value cannot contain null bytes',
+  });
+
+export const createEnvironmentVariableSchema = z.object({
+  key: environmentVariableKeySchema,
+  value: environmentVariableValueSchema,
+  isSecret: z.boolean().default(true),
+});
+
+export const updateEnvironmentVariableSchema = z
+  .object({
+    key: environmentVariableKeySchema.optional(),
+    value: environmentVariableValueSchema.optional(),
+    isSecret: z.boolean().optional(),
+  })
+  .refine((data) => Object.values(data).some((val) => val !== undefined), {
+    message: 'At least one variable field (key, value, or isSecret) must be provided',
+  });
+
+export const projectDeploymentConfigDtoSchema = z.object({
+  id: z.string().uuid(),
+  projectId: z.string().uuid(),
+  projectGitHubRepositoryId: z.string().uuid().nullable(),
+  githubRepositoryId: githubNumericIdStringSchema.nullable(),
+  repositoryFullName: z.string().nullable(),
+  framework: deploymentFrameworkSchema,
+  runtime: deploymentRuntimeSchema,
+  runtimeVersion: z.string().nullable(),
+  packageManager: deploymentPackageManagerSchema.nullable(),
+  installCommand: z.string().nullable(),
+  buildCommand: z.string().nullable(),
+  startCommand: z.string().nullable(),
+  rootDirectory: z.string(),
+  outputDirectory: z.string().nullable(),
+  buildMetadata: deploymentBuildMetadataSchema,
+  updatedByUserId: z.string().uuid(),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+});
+
+export const projectDeploymentConfigConnectionDtoSchema = z.object({
+  projectId: z.string().uuid(),
+  configured: z.boolean(),
+  config: projectDeploymentConfigDtoSchema.nullable(),
+});
+
+export const projectEnvironmentDtoSchema = z.object({
+  id: z.string().uuid(),
+  projectId: z.string().uuid(),
+  type: projectEnvironmentTypeSchema,
+  name: z.string(),
+  slug: z.string(),
+  description: z.string().nullable(),
+  branch: z.string().nullable(),
+  autoDeploy: z.boolean(),
+  isDefault: z.boolean(),
+  deploymentConfigOverrides: environmentDeploymentOverridesSchema,
+  variableCount: z.number().int().nonnegative(),
+  createdByUserId: z.string().uuid(),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+});
+
+export const environmentVariableDtoSchema = z.object({
+  id: z.string().uuid(),
+  projectId: z.string().uuid(),
+  environmentId: z.string().uuid(),
+  key: z.string(),
+  isSecret: z.boolean(),
+  value: z.string().nullable(),
+  maskedValue: z.string().nullable(),
+  createdByUserId: z.string().uuid(),
+  updatedByUserId: z.string().uuid(),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+});
+
+export type DeploymentFramework = z.infer<typeof deploymentFrameworkSchema>;
+export type DeploymentRuntime = z.infer<typeof deploymentRuntimeSchema>;
+export type DeploymentPackageManager = z.infer<typeof deploymentPackageManagerSchema>;
+export type ProjectEnvironmentType = z.infer<typeof projectEnvironmentTypeSchema>;
+export type DeploymentBuildMetadata = z.infer<typeof deploymentBuildMetadataSchema>;
+export type EnvironmentDeploymentOverrides = z.infer<typeof environmentDeploymentOverridesSchema>;
+export type UpdateProjectDeploymentConfigInput = z.infer<
+  typeof updateProjectDeploymentConfigSchema
+>;
+export type CreateProjectEnvironmentInput = z.infer<typeof createProjectEnvironmentSchema>;
+export type UpdateProjectEnvironmentInput = z.infer<typeof updateProjectEnvironmentSchema>;
+export type ProjectEnvironmentParams = z.infer<typeof projectEnvironmentParamsSchema>;
+export type ProjectEnvironmentVariableParams = z.infer<
+  typeof projectEnvironmentVariableParamsSchema
+>;
+export type CreateEnvironmentVariableInput = z.infer<typeof createEnvironmentVariableSchema>;
+export type UpdateEnvironmentVariableInput = z.infer<typeof updateEnvironmentVariableSchema>;

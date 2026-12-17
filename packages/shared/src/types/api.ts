@@ -1,4 +1,12 @@
 import type {
+  DeploymentBuildMetadata,
+  DeploymentFramework,
+  DeploymentPackageManager,
+  DeploymentRuntime,
+  EnvironmentDeploymentOverrides,
+  ProjectEnvironmentType,
+} from '../schemas/deployment.schema.js';
+import type {
   GitHubAccountType,
   GitHubInstallationStatus,
   GitHubSyncFailureCode,
@@ -276,4 +284,62 @@ export interface ProjectGitHubRepositorySyncResponseDTO {
   selectedAt: string;
   lastSyncedAt: string;
   sync: ProjectGitHubRepositorySyncTelemetryDTO;
+}
+
+export interface ProjectDeploymentConfigDTO {
+  id: string;
+  projectId: string;
+  projectGitHubRepositoryId: string | null;
+  githubRepositoryId: string | null;
+  repositoryFullName: string | null;
+  framework: DeploymentFramework;
+  runtime: DeploymentRuntime;
+  runtimeVersion: string | null;
+  packageManager: DeploymentPackageManager | null;
+  installCommand: string | null;
+  buildCommand: string | null;
+  startCommand: string | null;
+  rootDirectory: string;
+  outputDirectory: string | null;
+  buildMetadata: DeploymentBuildMetadata;
+  updatedByUserId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectDeploymentConfigConnectionDTO {
+  projectId: string;
+  configured: boolean;
+  config: ProjectDeploymentConfigDTO | null;
+}
+
+export interface ProjectEnvironmentDTO {
+  id: string;
+  projectId: string;
+  type: ProjectEnvironmentType;
+  name: string;
+  slug: string;
+  description: string | null;
+  branch: string | null;
+  autoDeploy: boolean;
+  isDefault: boolean;
+  deploymentConfigOverrides: EnvironmentDeploymentOverrides;
+  variableCount: number;
+  createdByUserId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EnvironmentVariableDTO {
+  id: string;
+  projectId: string;
+  environmentId: string;
+  key: string;
+  isSecret: boolean;
+  value: string | null;
+  maskedValue: string | null;
+  createdByUserId: string;
+  updatedByUserId: string;
+  createdAt: string;
+  updatedAt: string;
 }

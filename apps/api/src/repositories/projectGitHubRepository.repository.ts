@@ -337,7 +337,7 @@ async function persistSelectionInTx(
     selectedByUserId: params.actorUserId,
   };
 
-  return tx.projectGitHubRepository.upsert({
+  const saved = await tx.projectGitHubRepository.upsert({
     where: { projectId: params.projectId },
     create: {
       projectId: params.projectId,
@@ -345,6 +345,17 @@ async function persistSelectionInTx(
     },
     update: persistedFields,
   });
+
+  // Keep any existing project deployment configuration associated with the newly selected repository
+  await tx.projectDeploymentConfig.updateMany({
+    where: { projectId: params.projectId },
+    data: {
+      projectGitHubRepositoryId: saved.id,
+      githubRepositoryId: saved.githubRepositoryId,
+    },
+  });
+
+  return saved;
 }
 
 async function markSyncInProgressInTx(
@@ -794,6 +805,13 @@ export const projectGitHubRepositoryRepository: ProjectGitHubRepositoryRepositor
   async clearSelectionByProjectId(projectId: string, actorUserId: string): Promise<void> {
     await prisma.$transaction(async (tx) => {
       await lockActiveProjectAndAssertManagePermission(tx, projectId, actorUserId);
+      await tx.projectDeploymentConfig.updateMany({
+        where: { projectId },
+        data: {
+          projectGitHubRepositoryId: null,
+          githubRepositoryId: null,
+        },
+      });
       await tx.projectGitHubRepository.deleteMany({
         where: { projectId },
       });
@@ -801,6 +819,13 @@ export const projectGitHubRepositoryRepository: ProjectGitHubRepositoryRepositor
   },
 
   async deleteByProjectIdInTx(tx: Prisma.TransactionClient, projectId: string): Promise<number> {
+    await tx.projectDeploymentConfig.updateMany({
+      where: { projectId },
+      data: {
+        projectGitHubRepositoryId: null,
+        githubRepositoryId: null,
+      },
+    });
     const result = await tx.projectGitHubRepository.deleteMany({
       where: { projectId },
     });
@@ -811,6 +836,19 @@ export const projectGitHubRepositoryRepository: ProjectGitHubRepositoryRepositor
     tx: Prisma.TransactionClient,
     installationDbId: string,
   ): Promise<number> {
+    await tx.projectDeploymentConfig.updateMany({
+      where: {
+        projectGitHubRepository: {
+          projectGitHubInstallation: {
+            githubInstallationId: installationDbId,
+          },
+        },
+      },
+      data: {
+        projectGitHubRepositoryId: null,
+        githubRepositoryId: null,
+      },
+    });
     const result = await tx.projectGitHubRepository.deleteMany({
       where: {
         projectGitHubInstallation: {

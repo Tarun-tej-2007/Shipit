@@ -3,6 +3,8 @@ import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArchiveProjectDialog } from '../components/projects/ArchiveProjectDialog';
 import { EditProjectDialog } from '../components/projects/EditProjectDialog';
+import { ProjectDeploymentConfigPanel } from '../components/projects/ProjectDeploymentConfigPanel';
+import { ProjectEnvironmentsPanel } from '../components/projects/ProjectEnvironmentsPanel';
 import { ProjectGitHubRepositoryPanel } from '../components/projects/ProjectGitHubRepositoryPanel';
 import { ProjectMembersPanel } from '../components/projects/ProjectMembersPanel';
 import { RoleBadge } from '../components/projects/RoleBadge';
@@ -139,6 +141,12 @@ export function ProjectDetailsPage() {
 
       {/* GitHub Repository Synchronization & Telemetry */}
       <ProjectGitHubRepositoryPanel project={project} />
+
+      {/* Deployment Configuration */}
+      <ProjectDeploymentConfigPanel project={project} />
+
+      {/* Environments & Encrypted Variables */}
+      <ProjectEnvironmentsPanel project={project} />
 
       {/* Members & RBAC */}
       <ProjectMembersPanel project={project} />

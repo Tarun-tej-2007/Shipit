@@ -4,7 +4,7 @@ import {
   Prisma,
   type ProjectGitHubInstallation,
 } from '@prisma/client';
-import { authorizationService } from '../services/authorization.service.js';
+import { authorizationService, type ProjectPermission } from '../services/authorization.service.js';
 import { ConflictError, NotFoundError } from '../utils/errors.js';
 import { prisma } from './prisma.js';
 
@@ -46,10 +46,11 @@ function isProjectUniqueConstraintError(error: unknown): boolean {
   return true;
 }
 
-export async function lockActiveProjectAndAssertManagePermission(
+export async function lockActiveProjectAndAssertPermission(
   tx: Prisma.TransactionClient,
   projectId: string,
   actorUserId: string,
+  permission: ProjectPermission,
 ): Promise<void> {
   const projectRows = await tx.$queryRaw<Array<{ id: string }>>`
     SELECT id
@@ -77,7 +78,15 @@ export async function lockActiveProjectAndAssertManagePermission(
     throw new NotFoundError('Project not found', 'PROJECT_NOT_FOUND');
   }
 
-  authorizationService.assertProjectPermission(membership.role, 'github:manage');
+  authorizationService.assertProjectPermission(membership.role, permission);
+}
+
+export async function lockActiveProjectAndAssertManagePermission(
+  tx: Prisma.TransactionClient,
+  projectId: string,
+  actorUserId: string,
+): Promise<void> {
+  return lockActiveProjectAndAssertPermission(tx, projectId, actorUserId, 'github:manage');
 }
 
 async function executeLinkTransaction(params: {

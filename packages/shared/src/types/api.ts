@@ -1,6 +1,8 @@
 import type {
   GitHubAccountType,
   GitHubInstallationStatus,
+  GitHubSyncFailureCode,
+  ProjectGitHubRepositorySyncState,
 } from '../schemas/github.schema.js';
 
 export type ProjectRole = 'OWNER' | 'ADMIN' | 'DEVELOPER' | 'VIEWER';
@@ -242,12 +244,24 @@ export interface SelectedProjectGitHubRepositoryDTO {
   syncStatus: ProjectGitHubRepositorySyncStatus;
 }
 
+export interface ProjectGitHubRepositorySyncTelemetryDTO {
+  state: ProjectGitHubRepositorySyncState;
+  lastAttemptAt: string | null;
+  lastSuccessfulAt: string | null;
+  lastFailedAt: string | null;
+  lastErrorCode: GitHubSyncFailureCode | null;
+  lastErrorMessage: string | null;
+  retryable: boolean;
+  attemptCount: number;
+}
+
 export interface ProjectGitHubRepositoryConnectionDTO {
   projectId: string;
   selected: boolean;
   repository: SelectedProjectGitHubRepositoryDTO | null;
   selectedByUserId: string | null;
   selectedAt: string | null;
+  sync: ProjectGitHubRepositorySyncTelemetryDTO | null;
 }
 
 export type ProjectGitHubRepositorySyncOutcome = 'SYNCED' | 'INACCESSIBLE';
@@ -261,4 +275,5 @@ export interface ProjectGitHubRepositorySyncResponseDTO {
   selectedByUserId: string;
   selectedAt: string;
   lastSyncedAt: string;
+  sync: ProjectGitHubRepositorySyncTelemetryDTO;
 }

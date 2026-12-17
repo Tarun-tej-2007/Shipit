@@ -68,6 +68,25 @@ import {
   MAX_DISCOVERY_UPSTREAM_PAGES,
   parseGitHubNextPageFromLinkHeader,
 } from './github.repository-discovery.js';
+import {
+  DEFAULT_GITHUB_HTTP_REQUEST_TIMEOUT_MS,
+  DEFAULT_SYNC_MAX_DURATION_MS,
+  DEFAULT_SYNC_RETRY_OPTIONS,
+  STALE_SYNC_IN_PROGRESS_THRESHOLD_MS,
+  classifyGitHubSyncError,
+  computeSyncRetryDelayMs,
+  executeWithSyncRetry,
+  getSafeSyncFailureMessage,
+  getSyncRetryFailureMetadata,
+  isSyncInProgressStale,
+  parseGitHubRetryDelayMs,
+  parseGitHubSyncFailureCode,
+  resolveRemainingRequestTimeoutMs,
+  SAFE_SYNC_FAILURE_MESSAGES,
+  type ClassifiedGitHubSyncFailure,
+  type SyncLogContext,
+  type SyncRetryExecutionOptions,
+} from './github.sync-reliability.js';
 import { GitHubInstallationTokenService } from './github.token.js';
 import {
   type CreatedGitHubOAuthState,
@@ -84,6 +103,7 @@ import type {
   GitHubAppJwt,
   GitHubAppMetadata,
   GitHubAuthenticatedUser,
+  GitHubCallTimeoutOptions,
   GitHubHttpMethod,
   GitHubIdentityVerifier,
   GitHubInstallationAccessToken,
@@ -126,6 +146,7 @@ export interface CreateGitHubIntegrationDeps {
   readonly discoveryOptions?: GitHubRepositoryDiscoveryOptions;
   readonly repositoryDiscoveryService?: GitHubRepositoryDiscoveryProvider;
   readonly webhookRepository?: GitHubWebhookRepository;
+  readonly syncRetryOptions?: SyncRetryExecutionOptions;
 }
 
 function createDefaultStateStore(): GitHubOAuthStateStore {
@@ -171,6 +192,7 @@ export function createGitHubIntegration(
     githubEnv.config,
     webhookRepository,
     repositoryDiscoveryService,
+    deps.syncRetryOptions,
   );
 
   return Object.freeze({
@@ -227,6 +249,23 @@ export {
   GitHubInstallationUninstalledError,
   GitHubInstallationPersistenceError,
   GitHubRateLimitError,
+  DEFAULT_GITHUB_HTTP_REQUEST_TIMEOUT_MS,
+  DEFAULT_SYNC_MAX_DURATION_MS,
+  DEFAULT_SYNC_RETRY_OPTIONS,
+  SAFE_SYNC_FAILURE_MESSAGES,
+  STALE_SYNC_IN_PROGRESS_THRESHOLD_MS,
+  classifyGitHubSyncError,
+  computeSyncRetryDelayMs,
+  executeWithSyncRetry,
+  getSafeSyncFailureMessage,
+  getSyncRetryFailureMetadata,
+  isSyncInProgressStale,
+  parseGitHubRetryDelayMs,
+  parseGitHubSyncFailureCode,
+  resolveRemainingRequestTimeoutMs,
+  type ClassifiedGitHubSyncFailure,
+  type SyncLogContext,
+  type SyncRetryExecutionOptions,
   GitHubWebhookSignatureError,
   GitHubWebhookHeaderError,
   GitHubWebhookPayloadError,
@@ -240,6 +279,7 @@ export {
 export type {
   GitHubEnvKey,
   GitHubAppConfig,
+  GitHubCallTimeoutOptions,
   GitHubIntegrationEnv,
   GitHubAppMetadata,
   GitHubIntegrationStatus,

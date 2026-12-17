@@ -3,14 +3,25 @@ import type {
   ProjectGitHubRepositorySyncOutcome,
   ProjectGitHubRepositorySyncResponseDTO,
   ProjectGitHubRepositorySyncStatus,
+  ProjectGitHubRepositorySyncTelemetryDTO,
   SelectedProjectGitHubRepositoryDTO,
 } from '@shipit/shared';
 import type { ProjectGitHubRepository } from '@prisma/client';
+import { logger } from '../config/logger.js';
 import {
+  DEFAULT_SYNC_MAX_DURATION_MS,
+  executeWithSyncRetry,
+  getSafeSyncFailureMessage,
+  getSyncRetryFailureMetadata,
   GitHubApiError,
   gitHubIntegration,
+  isSyncInProgressStale,
+  parseGitHubSyncFailureCode,
+  resolveRemainingRequestTimeoutMs,
+  STALE_SYNC_IN_PROGRESS_THRESHOLD_MS,
   type GitHubRepositoryDiscoveryProvider,
   type GitHubRepositorySummary,
+  type SyncRetryExecutionOptions,
 } from '../integrations/github/index.js';
 import {
   projectGitHubRepositoryRepository,
@@ -49,6 +60,26 @@ function toSelectedProjectGitHubRepositoryDTO(
   };
 }
 
+function toSyncTelemetryDTO(
+  record: ProjectGitHubRepository,
+): ProjectGitHubRepositorySyncTelemetryDTO {
+  const lastErrorCode = parseGitHubSyncFailureCode(record.lastSyncErrorCode);
+  const canRetryInLifecycle =
+    record.syncStatus !== 'INSTALLATION_INACTIVE' && record.syncStatus !== 'DELETED';
+
+  return {
+    state: record.syncOperationState,
+    lastAttemptAt: record.lastSyncAttemptAt ? record.lastSyncAttemptAt.toISOString() : null,
+    lastSuccessfulAt: record.lastSyncSucceededAt ? record.lastSyncSucceededAt.toISOString() : null,
+    lastFailedAt: record.lastSyncFailedAt ? record.lastSyncFailedAt.toISOString() : null,
+    lastErrorCode,
+    lastErrorMessage: getSafeSyncFailureMessage(lastErrorCode),
+    retryable:
+      record.syncOperationState === 'FAILED' && record.syncRetryable && canRetryInLifecycle,
+    attemptCount: record.lastSyncAttemptCount,
+  };
+}
+
 function toProjectGitHubRepositoryConnectionDTO(
   projectId: string,
   record: ProjectGitHubRepository | null,
@@ -60,6 +91,7 @@ function toProjectGitHubRepositoryConnectionDTO(
       repository: null,
       selectedByUserId: null,
       selectedAt: null,
+      sync: null,
     };
   }
 
@@ -69,6 +101,7 @@ function toProjectGitHubRepositoryConnectionDTO(
     repository: toSelectedProjectGitHubRepositoryDTO(record),
     selectedByUserId: record.selectedByUserId,
     selectedAt: record.lastSyncedAt.toISOString(),
+    sync: toSyncTelemetryDTO(record),
   };
 }
 
@@ -88,12 +121,16 @@ function toProjectGitHubRepositorySyncResponseDTO(
     selectedByUserId: record.selectedByUserId,
     selectedAt: record.lastSyncedAt.toISOString(),
     lastSyncedAt: record.lastSyncedAt.toISOString(),
+    sync: toSyncTelemetryDTO(record),
   };
 }
 
 export interface CreateProjectGitHubRepositoryServiceDeps {
   readonly repository?: ProjectGitHubRepositoryRepository;
   readonly repositoryDiscoveryService?: GitHubRepositoryDiscoveryProvider;
+  readonly retryOptions?: SyncRetryExecutionOptions;
+  readonly staleInProgressThresholdMs?: number;
+  readonly nowFn?: () => number;
 }
 
 export interface ProjectGitHubRepositoryService {
@@ -119,13 +156,57 @@ export function createProjectGitHubRepositoryService(
   const repository = deps.repository ?? projectGitHubRepositoryRepository;
   const discoveryService =
     deps.repositoryDiscoveryService ?? gitHubIntegration.repositoryDiscoveryService;
+  const retryOptions = deps.retryOptions;
+  const staleThresholdMs =
+    deps.staleInProgressThresholdMs ?? STALE_SYNC_IN_PROGRESS_THRESHOLD_MS;
+  const nowFn = deps.nowFn ?? Date.now;
+  // Cap maximum request-level sync duration strictly below the stale lease threshold
+  // so legitimate multi-page retries cannot outlive the lease and be reclaimed mid-flight.
+  const maxSafeSyncDurationMs = Math.max(1, Math.floor(staleThresholdMs * 0.75));
+  const boundedMaxTotalDurationMs = Math.min(
+    retryOptions?.maxTotalDurationMs ?? DEFAULT_SYNC_MAX_DURATION_MS,
+    maxSafeSyncDurationMs,
+  );
+  const inFlightManualSyncs = new Map<string, Promise<ProjectGitHubRepositorySyncResponseDTO>>();
 
   return {
     async getSelectedRepository(
       projectId: string,
     ): Promise<ProjectGitHubRepositoryConnectionDTO> {
       try {
-        const record = await repository.findByProjectId(projectId);
+        let record = await repository.findByProjectId(projectId);
+        if (
+          record &&
+          record.syncOperationState === 'IN_PROGRESS' &&
+          isSyncInProgressStale(record.lastSyncAttemptAt, nowFn(), staleThresholdMs)
+        ) {
+          const recovered = await repository.recoverAbandonedSyncIfStaleSafely({
+            projectId,
+            expectedRepoRowId: record.id,
+            expectedSyncOperationId: record.syncOperationId,
+            expectedLastSyncedAtMs:
+              record.lastSyncedAt instanceof Date ? record.lastSyncedAt.getTime() : null,
+            staleThresholdMs,
+            nowFn,
+          });
+          if (recovered) {
+            logger.warn(
+              {
+                projectId,
+                repositorySelectionId: recovered.id,
+                installationId: recovered.githubInstallationId.toString(),
+                syncSource: 'recovery',
+                outcome: 'recovered_abandoned_sync',
+                errorCategory: 'SYNC_INTERRUPTED',
+                retryable: recovered.syncRetryable,
+              },
+              'Recovered abandoned IN_PROGRESS repository synchronization',
+            );
+            record = recovered;
+          } else {
+            record = await repository.findByProjectId(projectId);
+          }
+        }
         return toProjectGitHubRepositoryConnectionDTO(projectId, record);
       } catch (error) {
         if (error instanceof AppError) {
@@ -253,56 +334,192 @@ export function createProjectGitHubRepositoryService(
           );
         }
 
-        // Verify membership & fetch authoritative metadata strictly via /installation/repositories
-        const lookup = await discoveryService.inspectInstallationRepositoryById(
-          actorUserId,
-          link.githubInstallationId,
-          selectedRepository.githubRepositoryId,
-        );
-
-        if (!lookup.repository && lookup.truncated) {
-          throw new GitHubApiError(
-            'Unable to verify repository membership because installation repository discovery exceeded the page cap',
-            502,
-            502,
+        if (selectedRepository.syncStatus === 'DELETED') {
+          throw new ConflictError(
+            'Selected repository was deleted on GitHub and cannot be synchronized',
+            'PROJECT_GITHUB_REPOSITORY_DELETED',
           );
         }
 
-        const outcome: ProjectGitHubRepositorySyncOutcome = lookup.repository
-          ? 'SYNCED'
-          : 'INACCESSIBLE';
+        // Single-flight coalescing avoids duplicate upstream bursts / retry storms for identical concurrent requests
+        const inFlightKey = `${projectId}:${selectedRepository.id}:${selectedRepository.githubRepositoryId.toString()}:${actorUserId}`;
+        const existingExecution = inFlightManualSyncs.get(inFlightKey);
+        if (existingExecution) {
+          return await existingExecution;
+        }
 
-        const updated = await repository.syncRepositorySafely({
-          projectId,
-          actorUserId,
-          expectedRepoRowId: selectedRepository.id,
-          expectedLinkId: link.linkId,
-          expectedInstallationDbId: link.installationDbId,
-          expectedGithubInstallationId: link.githubInstallationId,
-          expectedGithubRepositoryId: selectedRepository.githubRepositoryId,
-          update: lookup.repository
-            ? {
-                mode: 'synced',
-                repository: {
-                  githubInstallationId: link.githubInstallationId,
-                  githubRepositoryId: lookup.repository.id,
-                  ownerLogin: lookup.repository.ownerLogin,
-                  ownerType: lookup.repository.ownerType,
-                  name: lookup.repository.name,
-                  fullName: lookup.repository.fullName,
-                  description: lookup.repository.description,
-                  isPrivate: lookup.repository.isPrivate,
-                  defaultBranch: lookup.repository.defaultBranch,
-                  htmlUrl: lookup.repository.htmlUrl,
-                  archived: lookup.repository.archived,
-                  disabled: lookup.repository.disabled,
-                  syncStatus: deriveRepositorySyncStatus(lookup.repository),
-                },
+        const runSync = (async (): Promise<ProjectGitHubRepositorySyncResponseDTO> => {
+          const startedAtMs = nowFn();
+          let markedInProgress = false;
+          let syncOperationId: string | undefined;
+          let baselineLastSyncedAtMs: number | null =
+            selectedRepository.lastSyncedAt instanceof Date
+              ? selectedRepository.lastSyncedAt.getTime()
+              : null;
+
+          try {
+            const markResult = await repository.markSyncInProgressSafely({
+              projectId,
+              actorUserId,
+              expectedRepoRowId: selectedRepository.id,
+              expectedLinkId: link.linkId,
+              expectedInstallationDbId: link.installationDbId,
+              expectedGithubInstallationId: link.githubInstallationId,
+              expectedGithubRepositoryId: selectedRepository.githubRepositoryId,
+              staleThresholdMs,
+              nowFn,
+            });
+            baselineLastSyncedAtMs = markResult.baselineLastSyncedAtMs;
+            syncOperationId = markResult.syncOperationId;
+            markedInProgress = true;
+
+            const retryResult = await executeWithSyncRetry({
+              logContext: {
+                projectId,
+                repositorySelectionId: selectedRepository.id,
+                installationId: link.githubInstallationId,
+                syncSource: 'manual',
+              },
+              options: {
+                nowFn,
+                ...retryOptions,
+                maxTotalDurationMs: boundedMaxTotalDurationMs,
+              },
+              operation: async (_attempt, timeoutOptions) => {
+                resolveRemainingRequestTimeoutMs(timeoutOptions);
+                const lookup = await discoveryService.inspectInstallationRepositoryById(
+                  actorUserId,
+                  link.githubInstallationId,
+                  selectedRepository.githubRepositoryId,
+                  timeoutOptions,
+                );
+
+                if (!lookup.repository && lookup.truncated) {
+                  throw new GitHubApiError(
+                    'Unable to verify repository membership because installation repository discovery exceeded the page cap',
+                    502,
+                    502,
+                    [],
+                    undefined,
+                    { failureCategory: 'DISCOVERY_TRUNCATED' },
+                  );
+                }
+
+                return lookup;
+              },
+            });
+
+            const lookup = retryResult.value;
+            const outcome: ProjectGitHubRepositorySyncOutcome = lookup.repository
+              ? 'SYNCED'
+              : 'INACCESSIBLE';
+
+            const updated = await repository.syncRepositorySafely({
+              projectId,
+              actorUserId,
+              expectedRepoRowId: selectedRepository.id,
+              expectedLinkId: link.linkId,
+              expectedInstallationDbId: link.installationDbId,
+              expectedGithubInstallationId: link.githubInstallationId,
+              expectedGithubRepositoryId: selectedRepository.githubRepositoryId,
+              expectedLastSyncedAtMs: baselineLastSyncedAtMs,
+              expectedSyncOperationId: syncOperationId,
+              attemptCount: retryResult.attemptCount,
+              update: lookup.repository
+                ? {
+                    mode: 'synced',
+                    repository: {
+                      githubInstallationId: link.githubInstallationId,
+                      githubRepositoryId: lookup.repository.id,
+                      ownerLogin: lookup.repository.ownerLogin,
+                      ownerType: lookup.repository.ownerType,
+                      name: lookup.repository.name,
+                      fullName: lookup.repository.fullName,
+                      description: lookup.repository.description,
+                      isPrivate: lookup.repository.isPrivate,
+                      defaultBranch: lookup.repository.defaultBranch,
+                      htmlUrl: lookup.repository.htmlUrl,
+                      archived: lookup.repository.archived,
+                      disabled: lookup.repository.disabled,
+                      syncStatus: deriveRepositorySyncStatus(lookup.repository),
+                    },
+                  }
+                : { mode: 'inaccessible' },
+            });
+
+            logger.info(
+              {
+                projectId,
+                repositorySelectionId: updated.id,
+                installationId: link.githubInstallationId.toString(),
+                syncSource: 'manual',
+                attempt: retryResult.attemptCount,
+                durationMs: Math.max(0, nowFn() - startedAtMs),
+                outcome,
+                syncStatus: updated.syncStatus,
+                syncOperationState: updated.syncOperationState,
+              },
+              'Completed manual GitHub repository synchronization',
+            );
+
+            return toProjectGitHubRepositorySyncResponseDTO(updated, outcome);
+          } catch (error) {
+            const { attemptCount, classified } = getSyncRetryFailureMetadata(error);
+
+            if (markedInProgress) {
+              try {
+                await repository.recordSyncFailureSafely({
+                  projectId,
+                  expectedRepoRowId: selectedRepository.id,
+                  expectedGithubRepositoryId: selectedRepository.githubRepositoryId,
+                  expectedLastSyncedAtMs: baselineLastSyncedAtMs,
+                  expectedSyncOperationId: syncOperationId,
+                  errorCode: classified.category,
+                  retryable: classified.retryable,
+                  attemptCount,
+                });
+              } catch (persistFailureErr) {
+                logger.warn(
+                  {
+                    projectId,
+                    repositorySelectionId: selectedRepository.id,
+                    installationId: link.githubInstallationId.toString(),
+                    syncSource: 'manual',
+                    errorName:
+                      persistFailureErr instanceof Error ? persistFailureErr.name : 'UnknownError',
+                  },
+                  'Failed to persist synchronization failure telemetry',
+                );
               }
-            : { mode: 'inaccessible' },
-        });
+            }
 
-        return toProjectGitHubRepositorySyncResponseDTO(updated, outcome);
+            logger.warn(
+              {
+                projectId,
+                repositorySelectionId: selectedRepository.id,
+                installationId: link.githubInstallationId.toString(),
+                syncSource: 'manual',
+                attempt: attemptCount,
+                durationMs: Math.max(0, nowFn() - startedAtMs),
+                outcome: 'failed',
+                errorCategory: classified.category,
+                retryable: classified.retryable,
+              },
+              'Manual GitHub repository synchronization failed',
+            );
+
+            throw error;
+          }
+        })();
+
+        inFlightManualSyncs.set(inFlightKey, runSync);
+        try {
+          return await runSync;
+        } finally {
+          if (inFlightManualSyncs.get(inFlightKey) === runSync) {
+            inFlightManualSyncs.delete(inFlightKey);
+          }
+        }
       } catch (error) {
         if (error instanceof AppError) {
           throw error;

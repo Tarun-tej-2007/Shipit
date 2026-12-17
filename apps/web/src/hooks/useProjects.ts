@@ -6,6 +6,9 @@ import type {
   MessageResponse,
   PaginatedProjectsResponse,
   ProjectDetailDTO,
+  ProjectGitHubConnectionDTO,
+  ProjectGitHubRepositoryConnectionDTO,
+  ProjectGitHubRepositorySyncResponseDTO,
   ProjectMemberDTO,
   UpdateProjectInput,
   UpdateProjectMemberRoleInput,
@@ -17,6 +20,8 @@ export const projectQueryKeys = {
   all: ['projects'] as const,
   list: (params: ListProjectsQuery) => ['projects', 'list', params] as const,
   detail: (projectId: string) => ['projects', 'detail', projectId] as const,
+  githubConnection: (projectId: string) => ['projects', 'github', 'connection', projectId] as const,
+  githubRepository: (projectId: string) => ['projects', 'github', 'repository', projectId] as const,
 };
 
 export function useProjectsList(params: ListProjectsQuery) {
@@ -150,6 +155,55 @@ export function useRemoveProjectMember(projectId: string) {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: projectQueryKeys.detail(projectId) });
       void queryClient.invalidateQueries({ queryKey: projectQueryKeys.all });
+    },
+  });
+}
+
+export function useProjectGitHubConnection(projectId: string) {
+  const { authedRequest, user } = useAuth();
+
+  return useQuery({
+    queryKey: projectQueryKeys.githubConnection(projectId),
+    enabled: Boolean(user && projectId),
+    queryFn: () => authedRequest<ProjectGitHubConnectionDTO>(`/projects/${projectId}/github`),
+    retry: false,
+  });
+}
+
+export function useProjectGitHubRepository(projectId: string) {
+  const { authedRequest, user } = useAuth();
+
+  return useQuery({
+    queryKey: projectQueryKeys.githubRepository(projectId),
+    enabled: Boolean(user && projectId),
+    queryFn: () =>
+      authedRequest<ProjectGitHubRepositoryConnectionDTO>(`/projects/${projectId}/github/repository`),
+    retry: false,
+  });
+}
+
+export function useSyncProjectGitHubRepository(projectId: string) {
+  const { authedRequest } = useAuth();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: () =>
+      authedRequest<ProjectGitHubRepositorySyncResponseDTO>(
+        `/projects/${projectId}/github/repository/sync`,
+        {
+          method: 'POST',
+          body: {},
+        },
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.githubRepository(projectId),
+      });
+    },
+    onError: () => {
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.githubRepository(projectId),
+      });
     },
   });
 }

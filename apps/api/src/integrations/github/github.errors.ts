@@ -1,3 +1,4 @@
+import type { GitHubSyncFailureCode } from '@shipit/shared';
 import { logger } from '../../config/logger.js';
 import { AppError } from '../../utils/errors.js';
 
@@ -211,17 +212,26 @@ export function extractGitHubRateLimitHeaders(
 }
 
 export class GitHubRateLimitError extends GitHubIntegrationError {
+  public readonly upstreamHeaders: Readonly<GitHubRateLimitHeaders>;
+
   constructor(
     message = 'GitHub API rate limit exceeded; please retry shortly',
     code = 'GITHUB_RATE_LIMITED',
+    upstreamHeaders?: Readonly<Record<string, string>>,
   ) {
     super(message, 429, code);
+    this.upstreamHeaders = extractGitHubRateLimitHeaders(upstreamHeaders);
   }
+}
+
+export interface GitHubApiErrorOptions {
+  readonly failureCategory?: GitHubSyncFailureCode;
 }
 
 export class GitHubApiError extends GitHubIntegrationError {
   public readonly upstreamStatus: number;
   public readonly upstreamHeaders: Readonly<GitHubRateLimitHeaders>;
+  public readonly failureCategory?: GitHubSyncFailureCode;
 
   constructor(
     message: string,
@@ -229,10 +239,12 @@ export class GitHubApiError extends GitHubIntegrationError {
     statusCode = 502,
     secretsToRedact: readonly string[] = [],
     upstreamHeaders?: Readonly<Record<string, string>>,
+    options: GitHubApiErrorOptions = {},
   ) {
     super(redactGitHubSecrets(message, secretsToRedact), statusCode, 'GITHUB_API_ERROR');
     this.upstreamStatus = upstreamStatus;
     this.upstreamHeaders = extractGitHubRateLimitHeaders(upstreamHeaders);
+    this.failureCategory = options.failureCategory;
   }
 }
 
@@ -277,22 +289,34 @@ export function mapUpstreamGitHubError(params: {
           operation,
           installationId: installationId.toString(),
           upstreamStatus: error.upstreamStatus,
+          category: 'RATE_LIMITED',
           ...error.upstreamHeaders,
         },
         'GitHub upstream rate limit encountered',
       );
-      return new GitHubRateLimitError();
+      return new GitHubRateLimitError(undefined, 'GITHUB_RATE_LIMITED', error.upstreamHeaders);
     }
 
     const isRejected = REJECTED_UPSTREAM_STATUSES.has(error.upstreamStatus);
     const safeMessage = isRejected ? rejectedMessage : failedMessage;
+    const derivedCategory: GitHubSyncFailureCode =
+      error.failureCategory ??
+      (error.upstreamStatus === 401
+        ? 'AUTHENTICATION_FAILED'
+        : error.upstreamStatus === 403
+          ? 'AUTHORIZATION_FAILED'
+          : error.upstreamStatus === 404
+            ? 'REPOSITORY_INACCESSIBLE'
+            : error.upstreamStatus >= 500
+              ? 'UPSTREAM_SERVER_ERROR'
+              : 'INVALID_UPSTREAM_RESPONSE');
 
     logger.warn(
       {
         operation,
         installationId: installationId.toString(),
         upstreamStatus: error.upstreamStatus,
-        category: isRejected ? 'upstream_rejected' : 'upstream_failed',
+        category: derivedCategory,
         ...error.upstreamHeaders,
       },
       safeMessage,
@@ -304,6 +328,7 @@ export function mapUpstreamGitHubError(params: {
       502,
       secretsToRedact,
       error.upstreamHeaders,
+      { failureCategory: derivedCategory },
     );
   }
 
@@ -312,10 +337,12 @@ export function mapUpstreamGitHubError(params: {
       operation,
       installationId: installationId.toString(),
       errorName: error instanceof Error ? error.name : 'UnknownError',
-      category: 'transport_or_unexpected',
+      category: 'CONNECTION_FAILED',
     },
     failedMessage,
   );
 
-  return new GitHubApiError(failedMessage, 502, 502, secretsToRedact);
+  return new GitHubApiError(failedMessage, 502, 502, secretsToRedact, undefined, {
+    failureCategory: 'CONNECTION_FAILED',
+  });
 }

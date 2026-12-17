@@ -327,6 +327,7 @@ describe('Phase 2.2.5.2 — Project GitHub Repository Persistence & Selection AP
           repository: null,
           selectedByUserId: null,
           selectedAt: null,
+          sync: null,
         });
 
         const putForbidden = await request(app)
@@ -657,6 +658,7 @@ describe('Phase 2.2.5.2 — Project GitHub Repository Persistence & Selection AP
         repository: null,
         selectedByUserId: null,
         selectedAt: null,
+        sync: null,
       });
 
       await linkInstallation(app, project.id, owner.accessToken, ownerInst.githubInstallationId);
@@ -735,6 +737,7 @@ describe('Phase 2.2.5.2 — Project GitHub Repository Persistence & Selection AP
         repository: null,
         selectedByUserId: null,
         selectedAt: null,
+        sync: null,
       });
 
       const secondDel = await request(app)

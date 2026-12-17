@@ -184,19 +184,62 @@ export const selectedProjectGitHubRepositoryDtoSchema = z.object({
   syncStatus: projectGitHubRepositorySyncStatusSchema,
 });
 
+export const PROJECT_GITHUB_REPOSITORY_SYNC_OUTCOMES = ['SYNCED', 'INACCESSIBLE'] as const;
+
+export const projectGitHubRepositorySyncOutcomeSchema = z.enum(
+  PROJECT_GITHUB_REPOSITORY_SYNC_OUTCOMES,
+);
+
+export const PROJECT_GITHUB_REPOSITORY_SYNC_STATES = [
+  'NEVER_SYNCED',
+  'IN_PROGRESS',
+  'SUCCEEDED',
+  'FAILED',
+] as const;
+
+export const projectGitHubRepositorySyncStateSchema = z.enum(
+  PROJECT_GITHUB_REPOSITORY_SYNC_STATES,
+);
+
+export const GITHUB_SYNC_FAILURE_CODES = [
+  'AUTHENTICATION_FAILED',
+  'AUTHORIZATION_FAILED',
+  'RATE_LIMITED',
+  'NETWORK_TIMEOUT',
+  'CONNECTION_FAILED',
+  'UPSTREAM_SERVER_ERROR',
+  'INVALID_UPSTREAM_RESPONSE',
+  'DISCOVERY_TRUNCATED',
+  'INSTALLATION_INACTIVE',
+  'REPOSITORY_INACCESSIBLE',
+  'REPOSITORY_DELETED',
+  'PERSISTENCE_FAILED',
+  'SYNC_INTERRUPTED',
+  'NOT_CONFIGURED',
+  'SYNC_CONFLICT',
+] as const;
+
+export const githubSyncFailureCodeSchema = z.enum(GITHUB_SYNC_FAILURE_CODES);
+
+export const projectGitHubRepositorySyncTelemetryDtoSchema = z.object({
+  state: projectGitHubRepositorySyncStateSchema,
+  lastAttemptAt: z.string().datetime().nullable(),
+  lastSuccessfulAt: z.string().datetime().nullable(),
+  lastFailedAt: z.string().datetime().nullable(),
+  lastErrorCode: githubSyncFailureCodeSchema.nullable(),
+  lastErrorMessage: z.string().nullable(),
+  retryable: z.boolean(),
+  attemptCount: z.number().int().nonnegative(),
+});
+
 export const projectGitHubRepositoryConnectionDtoSchema = z.object({
   projectId: z.string().uuid(),
   selected: z.boolean(),
   repository: selectedProjectGitHubRepositoryDtoSchema.nullable(),
   selectedByUserId: z.string().uuid().nullable(),
   selectedAt: z.string().datetime().nullable(),
+  sync: projectGitHubRepositorySyncTelemetryDtoSchema.nullable(),
 });
-
-export const PROJECT_GITHUB_REPOSITORY_SYNC_OUTCOMES = ['SYNCED', 'INACCESSIBLE'] as const;
-
-export const projectGitHubRepositorySyncOutcomeSchema = z.enum(
-  PROJECT_GITHUB_REPOSITORY_SYNC_OUTCOMES,
-);
 
 export const projectGitHubRepositorySyncResponseDtoSchema = z.object({
   projectId: z.string().uuid(),
@@ -207,6 +250,7 @@ export const projectGitHubRepositorySyncResponseDtoSchema = z.object({
   selectedByUserId: z.string().uuid(),
   selectedAt: z.string().datetime(),
   lastSyncedAt: z.string().datetime(),
+  sync: projectGitHubRepositorySyncTelemetryDtoSchema,
 });
 
 export type GitHubAccountType = z.infer<typeof githubAccountTypeSchema>;
@@ -218,6 +262,10 @@ export type ProjectGitHubRepositorySyncStatus = z.infer<
 export type ProjectGitHubRepositorySyncOutcome = z.infer<
   typeof projectGitHubRepositorySyncOutcomeSchema
 >;
+export type ProjectGitHubRepositorySyncState = z.infer<
+  typeof projectGitHubRepositorySyncStateSchema
+>;
+export type GitHubSyncFailureCode = z.infer<typeof githubSyncFailureCodeSchema>;
 export type GitHubInstallationIdParam = z.infer<typeof githubInstallationIdParamSchema>;
 export type GitHubInstallationNumericIdParam = z.infer<
   typeof githubInstallationNumericIdParamSchema

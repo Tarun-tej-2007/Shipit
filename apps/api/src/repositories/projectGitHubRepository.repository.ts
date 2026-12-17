@@ -1,10 +1,17 @@
+import crypto from 'node:crypto';
 import {
   type GitHubAccountType,
   type GitHubInstallationStatus,
   Prisma,
   type ProjectGitHubRepository,
+  type ProjectGitHubRepositorySyncOperationState,
   type ProjectGitHubRepositorySyncStatus,
 } from '@prisma/client';
+import type { GitHubSyncFailureCode } from '@shipit/shared';
+import {
+  isSyncInProgressStale,
+  STALE_SYNC_IN_PROGRESS_THRESHOLD_MS,
+} from '../integrations/github/github.sync-reliability.js';
 import { ConflictError, NotFoundError } from '../utils/errors.js';
 import { prisma } from './prisma.js';
 import { lockActiveProjectAndAssertManagePermission } from './projectGitHubInstallation.repository.js';
@@ -58,7 +65,47 @@ export interface SyncProjectGitHubRepositoryTxParams {
   readonly expectedInstallationDbId: string;
   readonly expectedGithubInstallationId: bigint;
   readonly expectedGithubRepositoryId: bigint;
+  readonly expectedLastSyncedAtMs?: number | null;
+  readonly expectedSyncOperationId?: string;
+  readonly attemptCount?: number;
   readonly update: SyncRepositoryUpdatePayload;
+}
+
+export interface MarkSyncInProgressTxParams {
+  readonly projectId: string;
+  readonly actorUserId: string;
+  readonly expectedRepoRowId: string;
+  readonly expectedLinkId: string;
+  readonly expectedInstallationDbId: string;
+  readonly expectedGithubInstallationId: bigint;
+  readonly expectedGithubRepositoryId: bigint;
+  readonly staleThresholdMs?: number;
+  readonly nowFn?: () => number;
+}
+
+export interface MarkSyncInProgressResult {
+  readonly baselineLastSyncedAtMs: number | null;
+  readonly syncOperationId: string;
+}
+
+export interface RecordSyncFailureTxParams {
+  readonly projectId: string;
+  readonly expectedRepoRowId: string;
+  readonly expectedGithubRepositoryId: bigint;
+  readonly expectedLastSyncedAtMs: number | null;
+  readonly expectedSyncOperationId?: string;
+  readonly errorCode: GitHubSyncFailureCode;
+  readonly retryable: boolean;
+  readonly attemptCount: number;
+}
+
+export interface RecoverAbandonedSyncTxParams {
+  readonly projectId: string;
+  readonly expectedRepoRowId: string;
+  readonly expectedSyncOperationId: string | null;
+  readonly expectedLastSyncedAtMs: number | null;
+  readonly staleThresholdMs?: number;
+  readonly nowFn?: () => number;
 }
 
 export interface ProjectGitHubRepositorySyncContext {
@@ -77,6 +124,9 @@ export interface ProjectGitHubRepositoryRepository {
     tx: Prisma.TransactionClient,
     params: SelectProjectGitHubRepositoryTxParams,
   ): Promise<ProjectGitHubRepository>;
+  markSyncInProgressSafely(
+    params: MarkSyncInProgressTxParams,
+  ): Promise<MarkSyncInProgressResult>;
   syncRepositorySafely(
     params: SyncProjectGitHubRepositoryTxParams,
   ): Promise<ProjectGitHubRepository>;
@@ -84,6 +134,10 @@ export interface ProjectGitHubRepositoryRepository {
     tx: Prisma.TransactionClient,
     params: SyncProjectGitHubRepositoryTxParams,
   ): Promise<ProjectGitHubRepository>;
+  recordSyncFailureSafely(params: RecordSyncFailureTxParams): Promise<ProjectGitHubRepository | null>;
+  recoverAbandonedSyncIfStaleSafely(
+    params: RecoverAbandonedSyncTxParams,
+  ): Promise<ProjectGitHubRepository | null>;
   clearSelectionByProjectId(projectId: string, actorUserId: string): Promise<void>;
   deleteByProjectIdInTx(tx: Prisma.TransactionClient, projectId: string): Promise<number>;
   deleteByInstallationDbIdInTx(
@@ -133,6 +187,11 @@ interface LockedProjectRepoRow {
   project_github_installation_id: string;
   github_installation_id: bigint;
   github_repository_id: bigint;
+  sync_status: ProjectGitHubRepositorySyncStatus;
+  sync_operation_state: ProjectGitHubRepositorySyncOperationState;
+  sync_operation_id: string | null;
+  last_sync_attempt_at: Date | null;
+  last_sync_attempt_count: number;
   last_synced_at: Date | null;
 }
 
@@ -267,6 +326,14 @@ async function persistSelectionInTx(
     disabled: params.repository.disabled,
     syncStatus: params.repository.syncStatus,
     lastSyncedAt: now,
+    syncOperationState: 'NEVER_SYNCED' as const,
+    syncOperationId: null,
+    lastSyncAttemptAt: null,
+    lastSyncSucceededAt: null,
+    lastSyncFailedAt: null,
+    lastSyncErrorCode: null,
+    syncRetryable: false,
+    lastSyncAttemptCount: 0,
     selectedByUserId: params.actorUserId,
   };
 
@@ -278,6 +345,88 @@ async function persistSelectionInTx(
     },
     update: persistedFields,
   });
+}
+
+async function markSyncInProgressInTx(
+  tx: Prisma.TransactionClient,
+  params: MarkSyncInProgressTxParams,
+): Promise<MarkSyncInProgressResult> {
+  const lockedLink = await lockAndValidateLinkedInstallationInTx(tx, {
+    projectId: params.projectId,
+    actorUserId: params.actorUserId,
+    expectedLinkId: params.expectedLinkId,
+    expectedInstallationDbId: params.expectedInstallationDbId,
+    expectedGithubInstallationId: params.expectedGithubInstallationId,
+    inactiveMessage: 'Only ACTIVE GitHub installations support synchronizing repository metadata',
+    unlinkedMessage:
+      'Project must have a linked GitHub installation before synchronizing repository metadata',
+    changedMessage:
+      'Project GitHub installation changed before synchronization started; please retry',
+  });
+
+  const lockedRepoRows = await tx.$queryRaw<LockedProjectRepoRow[]>`
+    SELECT id, project_github_installation_id, github_installation_id, github_repository_id, sync_status, sync_operation_state, sync_operation_id, last_sync_attempt_at, last_sync_attempt_count, last_synced_at
+    FROM project_github_repositories
+    WHERE project_id = ${params.projectId}::uuid
+    FOR UPDATE
+  `;
+
+  const lockedRepo = lockedRepoRows[0];
+  if (!lockedRepo) {
+    throw new ConflictError(
+      'Project does not have a selected GitHub repository to synchronize',
+      'PROJECT_GITHUB_REPOSITORY_NOT_SELECTED',
+    );
+  }
+
+  if (
+    lockedRepo.id !== params.expectedRepoRowId ||
+    lockedRepo.project_github_installation_id !== lockedLink.id ||
+    lockedRepo.github_installation_id !== params.expectedGithubInstallationId ||
+    lockedRepo.github_repository_id !== params.expectedGithubRepositoryId
+  ) {
+    throw new ConflictError(
+      'Project GitHub repository selection changed before synchronization started; please retry',
+      'PROJECT_GITHUB_REPOSITORY_CHANGED',
+    );
+  }
+
+  if (lockedRepo.sync_status === 'DELETED') {
+    throw new ConflictError(
+      'Selected repository was deleted on GitHub and cannot be synchronized',
+      'PROJECT_GITHUB_REPOSITORY_DELETED',
+    );
+  }
+
+  const nowMs = (params.nowFn ?? Date.now)();
+  const staleThresholdMs = params.staleThresholdMs ?? STALE_SYNC_IN_PROGRESS_THRESHOLD_MS;
+  if (
+    lockedRepo.sync_operation_state === 'IN_PROGRESS' &&
+    !isSyncInProgressStale(lockedRepo.last_sync_attempt_at, nowMs, staleThresholdMs)
+  ) {
+    throw new ConflictError(
+      'A repository synchronization is already in progress; please retry once it finishes',
+      'PROJECT_GITHUB_SYNC_IN_PROGRESS',
+    );
+  }
+
+  const baselineLastSyncedAtMs =
+    lockedRepo.last_synced_at instanceof Date && !Number.isNaN(lockedRepo.last_synced_at.getTime())
+      ? lockedRepo.last_synced_at.getTime()
+      : null;
+
+  const syncOperationId = crypto.randomUUID();
+  await tx.projectGitHubRepository.update({
+    where: { id: lockedRepo.id },
+    data: {
+      syncOperationState: 'IN_PROGRESS',
+      syncOperationId,
+      lastSyncAttemptAt: new Date(nowMs),
+      lastSyncAttemptCount: 0,
+    },
+  });
+
+  return { baselineLastSyncedAtMs, syncOperationId };
 }
 
 async function persistSyncInTx(
@@ -299,7 +448,7 @@ async function persistSyncInTx(
 
   // Lock & revalidate the selected repository row
   const lockedRepoRows = await tx.$queryRaw<LockedProjectRepoRow[]>`
-    SELECT id, project_github_installation_id, github_installation_id, github_repository_id, last_synced_at
+    SELECT id, project_github_installation_id, github_installation_id, github_repository_id, sync_status, sync_operation_state, sync_operation_id, last_sync_attempt_at, last_sync_attempt_count, last_synced_at
     FROM project_github_repositories
     WHERE project_id = ${params.projectId}::uuid
     FOR UPDATE
@@ -325,13 +474,48 @@ async function persistSyncInTx(
     );
   }
 
+  if (lockedRepo.sync_status === 'DELETED') {
+    throw new ConflictError(
+      'Selected repository was deleted on GitHub and cannot be synchronized',
+      'PROJECT_GITHUB_REPOSITORY_DELETED',
+    );
+  }
+
+  const currentLastSyncedAtMs =
+    lockedRepo.last_synced_at instanceof Date && !Number.isNaN(lockedRepo.last_synced_at.getTime())
+      ? lockedRepo.last_synced_at.getTime()
+      : null;
+  if (
+    (params.expectedLastSyncedAtMs !== undefined &&
+      currentLastSyncedAtMs !== params.expectedLastSyncedAtMs) ||
+    (params.expectedSyncOperationId !== undefined &&
+      lockedRepo.sync_operation_id !== params.expectedSyncOperationId)
+  ) {
+    throw new ConflictError(
+      'A newer repository synchronization or recovery superseded this attempt; stale update discarded',
+      'PROJECT_GITHUB_SYNC_STALE',
+    );
+  }
+
   const now = nextMonotonicSyncTimestamp(lockedRepo.last_synced_at);
+  const attemptCount = Math.max(1, params.attemptCount ?? 1);
+  const syncSuccessTracking = {
+    syncOperationState: 'SUCCEEDED' as const,
+    syncOperationId: null,
+    lastSyncAttemptAt: now,
+    lastSyncSucceededAt: now,
+    lastSyncErrorCode: null,
+    syncRetryable: false,
+    lastSyncAttemptCount: attemptCount,
+  };
+
   if (params.update.mode === 'inaccessible') {
     return tx.projectGitHubRepository.update({
       where: { id: lockedRepo.id },
       data: {
         syncStatus: 'INACCESSIBLE',
         lastSyncedAt: now,
+        ...syncSuccessTracking,
       },
     });
   }
@@ -354,6 +538,151 @@ async function persistSyncInTx(
       disabled: verified.disabled,
       syncStatus: verified.syncStatus,
       lastSyncedAt: now,
+      ...syncSuccessTracking,
+    },
+  });
+}
+
+async function recordSyncFailureInTx(
+  tx: Prisma.TransactionClient,
+  params: RecordSyncFailureTxParams,
+): Promise<ProjectGitHubRepository | null> {
+  // Maintain consistent lock ordering root: projects -> project_github_repositories
+  const projectRows = await tx.$queryRaw<Array<{ id: string }>>`
+    SELECT id
+    FROM projects
+    WHERE id = ${params.projectId}::uuid
+    FOR UPDATE
+  `;
+
+  if (projectRows.length === 0) {
+    return null;
+  }
+
+  const lockedRepoRows = await tx.$queryRaw<LockedProjectRepoRow[]>`
+    SELECT id, project_github_installation_id, github_installation_id, github_repository_id, sync_status, sync_operation_state, sync_operation_id, last_sync_attempt_at, last_sync_attempt_count, last_synced_at
+    FROM project_github_repositories
+    WHERE project_id = ${params.projectId}::uuid
+    FOR UPDATE
+  `;
+
+  const lockedRepo = lockedRepoRows[0];
+  if (!lockedRepo) {
+    return null;
+  }
+
+  if (
+    lockedRepo.id !== params.expectedRepoRowId ||
+    lockedRepo.github_repository_id !== params.expectedGithubRepositoryId ||
+    lockedRepo.sync_status === 'DELETED'
+  ) {
+    return null;
+  }
+
+  const currentLastSyncedAtMs =
+    lockedRepo.last_synced_at instanceof Date && !Number.isNaN(lockedRepo.last_synced_at.getTime())
+      ? lockedRepo.last_synced_at.getTime()
+      : null;
+
+  if (
+    currentLastSyncedAtMs !== params.expectedLastSyncedAtMs ||
+    lockedRepo.sync_operation_state !== 'IN_PROGRESS' ||
+    (params.expectedSyncOperationId !== undefined &&
+      lockedRepo.sync_operation_id !== params.expectedSyncOperationId)
+  ) {
+    // Do not overwrite a newer success, reclaimed lease, or another process's active operation
+    return null;
+  }
+
+  const failedAt = new Date();
+  const effectiveRetryable =
+    params.retryable && lockedRepo.sync_status !== 'INSTALLATION_INACTIVE';
+
+  return tx.projectGitHubRepository.update({
+    where: { id: lockedRepo.id },
+    data: {
+      syncOperationState: 'FAILED',
+      syncOperationId: null,
+      lastSyncAttemptAt: failedAt,
+      lastSyncFailedAt: failedAt,
+      lastSyncErrorCode: params.errorCode,
+      syncRetryable: effectiveRetryable,
+      lastSyncAttemptCount: Math.max(1, params.attemptCount),
+    },
+  });
+}
+
+async function recoverAbandonedSyncIfStaleInTx(
+  tx: Prisma.TransactionClient,
+  params: RecoverAbandonedSyncTxParams,
+): Promise<ProjectGitHubRepository | null> {
+  // Maintain consistent lock ordering root: projects -> project_github_repositories
+  const projectRows = await tx.$queryRaw<Array<{ id: string }>>`
+    SELECT id
+    FROM projects
+    WHERE id = ${params.projectId}::uuid
+    FOR UPDATE
+  `;
+
+  if (projectRows.length === 0) {
+    return null;
+  }
+
+  const lockedRepoRows = await tx.$queryRaw<LockedProjectRepoRow[]>`
+    SELECT id, project_github_installation_id, github_installation_id, github_repository_id, sync_status, sync_operation_state, sync_operation_id, last_sync_attempt_at, last_sync_attempt_count, last_synced_at
+    FROM project_github_repositories
+    WHERE project_id = ${params.projectId}::uuid
+    FOR UPDATE
+  `;
+
+  const lockedRepo = lockedRepoRows[0];
+  if (!lockedRepo) {
+    return null;
+  }
+
+  if (
+    lockedRepo.id !== params.expectedRepoRowId ||
+    lockedRepo.sync_status === 'DELETED' ||
+    lockedRepo.sync_operation_state !== 'IN_PROGRESS'
+  ) {
+    return null;
+  }
+
+  if (
+    params.expectedSyncOperationId !== null &&
+    lockedRepo.sync_operation_id !== params.expectedSyncOperationId
+  ) {
+    return null;
+  }
+
+  const currentLastSyncedAtMs =
+    lockedRepo.last_synced_at instanceof Date && !Number.isNaN(lockedRepo.last_synced_at.getTime())
+      ? lockedRepo.last_synced_at.getTime()
+      : null;
+  if (
+    params.expectedLastSyncedAtMs !== null &&
+    currentLastSyncedAtMs !== params.expectedLastSyncedAtMs
+  ) {
+    return null;
+  }
+
+  const nowMs = (params.nowFn ?? Date.now)();
+  const staleThresholdMs = params.staleThresholdMs ?? STALE_SYNC_IN_PROGRESS_THRESHOLD_MS;
+  if (!isSyncInProgressStale(lockedRepo.last_sync_attempt_at, nowMs, staleThresholdMs)) {
+    // Still within active lease window — do not recover prematurely
+    return null;
+  }
+
+  const recoveredAt = new Date(nowMs);
+  return tx.projectGitHubRepository.update({
+    where: { id: lockedRepo.id },
+    data: {
+      syncOperationState: 'FAILED',
+      syncOperationId: null,
+      lastSyncFailedAt: recoveredAt,
+      lastSyncErrorCode: 'SYNC_INTERRUPTED',
+      syncRetryable: lockedRepo.sync_status !== 'INSTALLATION_INACTIVE',
+      lastSyncAttemptCount: Math.max(1, lockedRepo.last_sync_attempt_count),
     },
   });
 }
@@ -424,6 +753,12 @@ export const projectGitHubRepositoryRepository: ProjectGitHubRepositoryRepositor
     }
   },
 
+  async markSyncInProgressSafely(
+    params: MarkSyncInProgressTxParams,
+  ): Promise<MarkSyncInProgressResult> {
+    return prisma.$transaction((tx) => markSyncInProgressInTx(tx, params));
+  },
+
   async syncRepositoryInTx(
     tx: Prisma.TransactionClient,
     params: SyncProjectGitHubRepositoryTxParams,
@@ -442,6 +777,18 @@ export const projectGitHubRepositoryRepository: ProjectGitHubRepositoryRepositor
       }
       throw error;
     }
+  },
+
+  async recordSyncFailureSafely(
+    params: RecordSyncFailureTxParams,
+  ): Promise<ProjectGitHubRepository | null> {
+    return prisma.$transaction((tx) => recordSyncFailureInTx(tx, params));
+  },
+
+  async recoverAbandonedSyncIfStaleSafely(
+    params: RecoverAbandonedSyncTxParams,
+  ): Promise<ProjectGitHubRepository | null> {
+    return prisma.$transaction((tx) => recoverAbandonedSyncIfStaleInTx(tx, params));
   },
 
   async clearSelectionByProjectId(projectId: string, actorUserId: string): Promise<void> {

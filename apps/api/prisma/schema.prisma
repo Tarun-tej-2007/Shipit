@@ -41,6 +41,13 @@ enum ProjectGitHubRepositorySyncStatus {
   INSTALLATION_INACTIVE
 }
 
+enum ProjectGitHubRepositorySyncOperationState {
+  NEVER_SYNCED
+  IN_PROGRESS
+  SUCCEEDED
+  FAILED
+}
+
 model User {
   id           String   @id @default(uuid()) @db.Uuid
   email        String   @unique
@@ -184,9 +191,17 @@ model ProjectGitHubRepository {
   htmlUrl                     String                            @map("html_url")
   archived                    Boolean                           @default(false)
   disabled                    Boolean                           @default(false)
-  syncStatus                  ProjectGitHubRepositorySyncStatus @default(ACTIVE) @map("sync_status")
-  lastSyncedAt                DateTime                          @map("last_synced_at")
-  selectedByUserId            String                            @map("selected_by_user_id") @db.Uuid
+  syncStatus                  ProjectGitHubRepositorySyncStatus         @default(ACTIVE) @map("sync_status")
+  lastSyncedAt                DateTime                                  @map("last_synced_at")
+  syncOperationState          ProjectGitHubRepositorySyncOperationState @default(NEVER_SYNCED) @map("sync_operation_state")
+  syncOperationId             String?                                   @map("sync_operation_id") @db.Uuid
+  lastSyncAttemptAt           DateTime?                                 @map("last_sync_attempt_at")
+  lastSyncSucceededAt         DateTime?                                 @map("last_sync_succeeded_at")
+  lastSyncFailedAt            DateTime?                                 @map("last_sync_failed_at")
+  lastSyncErrorCode           String?                                   @map("last_sync_error_code")
+  syncRetryable               Boolean                                   @default(false) @map("sync_retryable")
+  lastSyncAttemptCount        Int                                       @default(0) @map("last_sync_attempt_count")
+  selectedByUserId            String                                    @map("selected_by_user_id") @db.Uuid
   createdAt                   DateTime                          @default(now()) @map("created_at")
   updatedAt                   DateTime                          @updatedAt @map("updated_at")
 

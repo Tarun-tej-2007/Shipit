@@ -1,3 +1,4 @@
+import type { GitHubSyncFailureCode } from '@shipit/shared';
 import { logger } from '../../config/logger.js';
 import {
   extractGitHubRateLimitHeaders,
@@ -234,6 +235,8 @@ export class FetchGitHubApiClient implements GitHubApiClient {
         502,
         502,
         [options.bearerToken],
+        undefined,
+        { failureCategory: timedOut ? 'NETWORK_TIMEOUT' : 'CONNECTION_FAILED' },
       );
     }
 
@@ -265,6 +268,7 @@ export class FetchGitHubApiClient implements GitHubApiClient {
         502,
         [options.bearerToken],
         safeRateLimitHeaders,
+        { failureCategory: timedOut ? 'NETWORK_TIMEOUT' : 'CONNECTION_FAILED' },
       );
     }
 
@@ -288,6 +292,7 @@ export class FetchGitHubApiClient implements GitHubApiClient {
             502,
             [options.bearerToken],
             safeRateLimitHeaders,
+            { failureCategory: 'INVALID_UPSTREAM_RESPONSE' },
           );
         }
         parsedBody = rawText;
@@ -303,12 +308,26 @@ export class FetchGitHubApiClient implements GitHubApiClient {
           ? parsedBody.message
           : `GitHub API returned status ${response.status}`;
 
+      const failureCategory: GitHubSyncFailureCode =
+        response.status === 401
+          ? 'AUTHENTICATION_FAILED'
+          : response.status === 403
+            ? 'AUTHORIZATION_FAILED'
+            : response.status === 404
+              ? 'REPOSITORY_INACCESSIBLE'
+              : response.status === 429
+                ? 'RATE_LIMITED'
+                : response.status >= 500
+                  ? 'UPSTREAM_SERVER_ERROR'
+                  : 'INVALID_UPSTREAM_RESPONSE';
+
       throw new GitHubApiError(
         redactGitHubSecrets(upstreamMessage, [options.bearerToken]),
         response.status,
         response.status >= 500 ? 502 : response.status,
         [options.bearerToken],
         safeRateLimitHeaders,
+        { failureCategory },
       );
     }
 

@@ -5,9 +5,12 @@ import {
   type GitHubWebhookDelivery,
   type GitHubWebhookDeliveryOutcome,
   Prisma,
+  type ProjectGitHubRepositorySyncOperationState,
   type ProjectGitHubRepositorySyncStatus,
 } from '@prisma/client';
+import type { GitHubSyncFailureCode } from '@shipit/shared';
 import { GitHubWebhookAppMismatchError } from '../integrations/github/github.errors.js';
+import { isSyncInProgressStale } from '../integrations/github/github.sync-reliability.js';
 import type { GitHubRepositorySummary } from '../integrations/github/github.types.js';
 import { prisma } from './prisma.js';
 import {
@@ -51,10 +54,21 @@ export type PrepareRepositoryWebhookSyncResult =
 export type ReconciledRepositoryUpdate = {
   readonly repositoryId: bigint;
   readonly expectedLastSyncedAtByRowId: Readonly<Record<string, number>>;
+  readonly attemptCount?: number;
   readonly state:
     | { readonly kind: 'found'; readonly repository: GitHubRepositorySummary }
     | { readonly kind: 'absent' };
 };
+
+export interface RecordRepositoryWebhookSyncFailureParams {
+  readonly githubInstallationId: bigint;
+  readonly expectedAppId: bigint;
+  readonly repositoryId: bigint;
+  readonly expectedLastSyncedAtByRowId: Readonly<Record<string, number>>;
+  readonly errorCode: GitHubSyncFailureCode;
+  readonly retryable: boolean;
+  readonly attemptCount: number;
+}
 
 export interface ProcessRepositoryLifecycleWebhookParams {
   readonly deliveryId: string;
@@ -120,6 +134,9 @@ export interface GitHubWebhookRepository {
   processRepositoryLifecycleEvent(
     params: ProcessRepositoryLifecycleWebhookParams,
   ): Promise<ProcessWebhookDeliveryResult>;
+  recordRepositoryWebhookSyncFailure(
+    params: RecordRepositoryWebhookSyncFailureParams,
+  ): Promise<void>;
 }
 
 const GITHUB_WEBHOOK_ADVISORY_LOCK_NAMESPACE = 224001;
@@ -557,11 +574,19 @@ export const gitHubWebhookRepository: GitHubWebhookRepository = {
             `;
 
             for (const row of lockedRepoRows) {
+              const nextSyncAt = nextMonotonicSyncTimestamp(row.last_synced_at);
               await tx.projectGitHubRepository.update({
                 where: { id: row.id },
                 data: {
                   syncStatus: 'DELETED',
-                  lastSyncedAt: nextMonotonicSyncTimestamp(row.last_synced_at),
+                  lastSyncedAt: nextSyncAt,
+                  syncOperationState: 'SUCCEEDED',
+                  syncOperationId: null,
+                  lastSyncAttemptAt: nextSyncAt,
+                  lastSyncSucceededAt: nextSyncAt,
+                  lastSyncErrorCode: null,
+                  syncRetryable: false,
+                  lastSyncAttemptCount: 1,
                 },
               });
             }
@@ -603,6 +628,16 @@ export const gitHubWebhookRepository: GitHubWebhookRepository = {
               }
 
               const nextSyncAt = nextMonotonicSyncTimestamp(row.last_synced_at);
+              const attemptCount = Math.max(1, repoUpdate.attemptCount ?? 1);
+              const syncSuccessFields = {
+                syncOperationState: 'SUCCEEDED' as const,
+                syncOperationId: null,
+                lastSyncAttemptAt: nextSyncAt,
+                lastSyncSucceededAt: nextSyncAt,
+                lastSyncErrorCode: null,
+                syncRetryable: false,
+                lastSyncAttemptCount: attemptCount,
+              };
 
               if (repoUpdate.state.kind === 'absent') {
                 await tx.projectGitHubRepository.update({
@@ -610,6 +645,7 @@ export const gitHubWebhookRepository: GitHubWebhookRepository = {
                   data: {
                     syncStatus: 'INACCESSIBLE',
                     lastSyncedAt: nextSyncAt,
+                    ...syncSuccessFields,
                   },
                 });
               } else {
@@ -637,6 +673,7 @@ export const gitHubWebhookRepository: GitHubWebhookRepository = {
                     disabled: verified.disabled,
                     syncStatus: derivedStatus,
                     lastSyncedAt: nextSyncAt,
+                    ...syncSuccessFields,
                   },
                 });
               }
@@ -669,5 +706,84 @@ export const gitHubWebhookRepository: GitHubWebhookRepository = {
       }
       throw error;
     }
+  },
+
+  async recordRepositoryWebhookSyncFailure(
+    params: RecordRepositoryWebhookSyncFailureParams,
+  ): Promise<void> {
+    await prisma.$transaction(async (tx) => {
+      const lockedInstallations = await tx.$queryRaw<
+        Array<{ id: string; app_id: bigint; status: GitHubInstallationStatus }>
+      >`
+        SELECT id, app_id, status
+        FROM github_installations
+        WHERE github_installation_id = ${params.githubInstallationId}
+        FOR UPDATE
+      `;
+
+      const inst = lockedInstallations[0];
+      if (!inst || inst.app_id !== params.expectedAppId || inst.status !== 'ACTIVE') {
+        return;
+      }
+
+      const lockedRepoRows = await tx.$queryRaw<
+        Array<{
+          id: string;
+          sync_status: ProjectGitHubRepositorySyncStatus;
+          sync_operation_state: ProjectGitHubRepositorySyncOperationState;
+          last_sync_attempt_at: Date | null;
+          last_synced_at: Date | null;
+        }>
+      >`
+        SELECT id, sync_status, sync_operation_state, last_sync_attempt_at, last_synced_at
+        FROM project_github_repositories
+        WHERE project_github_installation_id IN (
+          SELECT id
+          FROM project_github_installations
+          WHERE github_installation_id = ${inst.id}::uuid
+        )
+          AND github_installation_id = ${params.githubInstallationId}
+          AND github_repository_id = ${params.repositoryId}
+        FOR UPDATE
+      `;
+
+      const nowMs = Date.now();
+      const failedAt = new Date(nowMs);
+      for (const row of lockedRepoRows) {
+        if (row.sync_status === 'DELETED') {
+          continue;
+        }
+
+        if (
+          row.sync_operation_state === 'IN_PROGRESS' &&
+          !isSyncInProgressStale(row.last_sync_attempt_at, nowMs)
+        ) {
+          // Preserve an active non-stale manual IN_PROGRESS lease held by another operation
+          continue;
+        }
+
+        const rowMs =
+          row.last_synced_at instanceof Date && !Number.isNaN(row.last_synced_at.getTime())
+            ? row.last_synced_at.getTime()
+            : null;
+        const expectedMs = params.expectedLastSyncedAtByRowId[row.id];
+        if (expectedMs !== undefined && rowMs !== expectedMs) {
+          continue;
+        }
+
+        await tx.projectGitHubRepository.update({
+          where: { id: row.id },
+          data: {
+            syncOperationState: 'FAILED',
+            syncOperationId: null,
+            lastSyncAttemptAt: failedAt,
+            lastSyncFailedAt: failedAt,
+            lastSyncErrorCode: params.errorCode,
+            syncRetryable: params.retryable && row.sync_status !== 'INSTALLATION_INACTIVE',
+            lastSyncAttemptCount: Math.max(1, params.attemptCount),
+          },
+        });
+      }
+    });
   },
 };

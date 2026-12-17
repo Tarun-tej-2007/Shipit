@@ -13,9 +13,14 @@ import {
   GitHubNotConfiguredError,
   mapUpstreamGitHubError,
 } from './github.errors.js';
+import {
+  DEFAULT_GITHUB_HTTP_REQUEST_TIMEOUT_MS,
+  resolveRemainingRequestTimeoutMs,
+} from './github.sync-reliability.js';
 import type {
   GitHubApiClient,
   GitHubAppAuthProvider,
+  GitHubCallTimeoutOptions,
   GitHubInstallationAccessToken,
   GitHubInstallationTokenProvider,
 } from './github.types.js';
@@ -48,6 +53,7 @@ export class GitHubInstallationTokenService implements GitHubInstallationTokenPr
   public async createInstallationToken(
     shipitUserId: string,
     installationId: bigint,
+    timeoutOptions?: GitHubCallTimeoutOptions,
   ): Promise<GitHubInstallationAccessToken> {
     if (!this.authProvider.isConfigured()) {
       throw new GitHubNotConfiguredError();
@@ -91,10 +97,16 @@ export class GitHubInstallationTokenService implements GitHubInstallationTokenPr
 
     let response;
     try {
+      const timeoutMs = resolveRemainingRequestTimeoutMs(
+        timeoutOptions,
+        DEFAULT_GITHUB_HTTP_REQUEST_TIMEOUT_MS,
+        [appJwt.token],
+      );
       response = await this.apiClient.request<unknown>({
         method: 'POST',
         path: `/app/installations/${installationId.toString()}/access_tokens`,
         bearerToken: appJwt.token,
+        timeoutMs,
       });
     } catch (error) {
       throw mapUpstreamGitHubError({
@@ -114,6 +126,8 @@ export class GitHubInstallationTokenService implements GitHubInstallationTokenPr
         response.status,
         502,
         [appJwt.token],
+        undefined,
+        { failureCategory: 'INVALID_UPSTREAM_RESPONSE' },
       );
     }
 
@@ -124,6 +138,8 @@ export class GitHubInstallationTokenService implements GitHubInstallationTokenPr
         response.status,
         502,
         [appJwt.token, parsed.data.token],
+        undefined,
+        { failureCategory: 'INVALID_UPSTREAM_RESPONSE' },
       );
     }
 

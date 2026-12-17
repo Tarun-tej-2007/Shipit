@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { GitHubWebhookAckDTO } from '@shipit/shared';
 import { z } from 'zod';
+import { logger } from '../../config/logger.js';
 import {
   gitHubWebhookRepository,
   type GitHubWebhookRepository,
@@ -21,6 +22,12 @@ import {
   GitHubWebhookSignatureError,
 } from './github.errors.js';
 import { githubPositiveBigIntSchema } from './github.identity.js';
+import {
+  DEFAULT_SYNC_MAX_DURATION_MS,
+  executeWithSyncRetry,
+  getSyncRetryFailureMetadata,
+  type SyncRetryExecutionOptions,
+} from './github.sync-reliability.js';
 import type { GitHubAppConfig, GitHubRepositoryDiscoveryProvider } from './github.types.js';
 
 const SIGNATURE_256_PATTERN = /^sha256=([0-9a-f]{64})$/i;
@@ -126,15 +133,18 @@ export class GitHubWebhookService {
   readonly #config: GitHubAppConfig | null;
   private readonly webhookRepository: GitHubWebhookRepository;
   private readonly repositoryDiscoveryService: GitHubRepositoryDiscoveryProvider | undefined;
+  private readonly retryOptions: SyncRetryExecutionOptions | undefined;
 
   constructor(
     config: GitHubAppConfig | null,
     webhookRepository: GitHubWebhookRepository = gitHubWebhookRepository,
     repositoryDiscoveryService?: GitHubRepositoryDiscoveryProvider,
+    retryOptions?: SyncRetryExecutionOptions,
   ) {
     this.#config = config;
     this.webhookRepository = webhookRepository;
     this.repositoryDiscoveryService = repositoryDiscoveryService;
+    this.retryOptions = retryOptions;
   }
 
   public async handleWebhook(input: GitHubWebhookInput): Promise<GitHubWebhookAckDTO> {
@@ -436,27 +446,91 @@ export class GitHubWebhookService {
 
           // Reconcile authoritative live repository state from GitHub outside any DB lock
           for (const [repoId, expectedLastSyncedAtByRowId] of byRepoId.entries()) {
-            const lookup = await this.repositoryDiscoveryService.inspectInstallationRepositoryById(
-              prepared.connectedByUserId,
-              params.githubInstallationId,
-              repoId,
+            const matchedRowIds = nonDeletedSelections
+              .filter((row) => row.githubRepositoryId === repoId)
+              .map((row) => row.id);
+            const firstSelection = nonDeletedSelections.find(
+              (row) => row.githubRepositoryId === repoId,
             );
 
-            if (!lookup.repository && lookup.truncated) {
-              throw new GitHubApiError(
-                'Unable to verify repository state during webhook reconciliation because discovery exceeded the page cap',
-                502,
-                502,
-              );
-            }
+            try {
+              const retryResult = await executeWithSyncRetry({
+                logContext: {
+                  projectId: matchedRowIds.length === 1 ? firstSelection?.projectId : undefined,
+                  repositorySelectionId: matchedRowIds.length === 1 ? matchedRowIds[0] : undefined,
+                  installationId: params.githubInstallationId,
+                  syncSource: 'webhook',
+                  deliveryId: params.deliveryId,
+                },
+                options: this.retryOptions
+                  ? {
+                      maxTotalDurationMs: DEFAULT_SYNC_MAX_DURATION_MS,
+                      ...this.retryOptions,
+                    }
+                  : { maxTotalDurationMs: DEFAULT_SYNC_MAX_DURATION_MS },
+                operation: async (_attempt, timeoutOptions) => {
+                  if (!this.repositoryDiscoveryService) {
+                    throw new GitHubNotConfiguredError(
+                      'GitHub repository discovery service is not configured for webhook reconciliation',
+                    );
+                  }
 
-            updates.push({
-              repositoryId: repoId,
-              expectedLastSyncedAtByRowId,
-              state: lookup.repository
-                ? { kind: 'found', repository: lookup.repository }
-                : { kind: 'absent' },
-            });
+                  const lookup = await this.repositoryDiscoveryService.inspectInstallationRepositoryById(
+                    prepared.connectedByUserId,
+                    params.githubInstallationId,
+                    repoId,
+                    timeoutOptions,
+                  );
+
+                  if (!lookup.repository && lookup.truncated) {
+                    throw new GitHubApiError(
+                      'Unable to verify repository state during webhook reconciliation because discovery exceeded the page cap',
+                      502,
+                      502,
+                      [],
+                      undefined,
+                      { failureCategory: 'DISCOVERY_TRUNCATED' },
+                    );
+                  }
+
+                  return lookup;
+                },
+              });
+
+              const lookup = retryResult.value;
+              updates.push({
+                repositoryId: repoId,
+                expectedLastSyncedAtByRowId,
+                attemptCount: retryResult.attemptCount,
+                state: lookup.repository
+                  ? { kind: 'found', repository: lookup.repository }
+                  : { kind: 'absent' },
+              });
+            } catch (error) {
+              const { attemptCount, classified } = getSyncRetryFailureMetadata(error);
+              try {
+                await this.webhookRepository.recordRepositoryWebhookSyncFailure({
+                  githubInstallationId: params.githubInstallationId,
+                  expectedAppId,
+                  repositoryId: repoId,
+                  expectedLastSyncedAtByRowId,
+                  errorCode: classified.category,
+                  retryable: classified.retryable,
+                  attemptCount,
+                });
+              } catch (persistErr) {
+                logger.warn(
+                  {
+                    deliveryId: params.deliveryId,
+                    installationId: params.githubInstallationId.toString(),
+                    syncSource: 'webhook',
+                    errorName: persistErr instanceof Error ? persistErr.name : 'UnknownError',
+                  },
+                  'Failed to persist webhook synchronization failure telemetry',
+                );
+              }
+              throw error;
+            }
           }
         }
 
@@ -493,6 +567,18 @@ export class GitHubWebhookService {
           reason: 'unknown_installation',
         };
       }
+
+      logger.info(
+        {
+          deliveryId: params.deliveryId,
+          event: params.event,
+          action: params.action,
+          installationId: params.githubInstallationId.toString(),
+          syncSource: 'webhook',
+          outcome: 'processed',
+        },
+        'Processed GitHub repository lifecycle webhook',
+      );
 
       return {
         received: true,

@@ -115,10 +115,16 @@ export interface GitHubInstallationManager {
   ensureConfigured(): GitHubAppMetadata;
 }
 
+export interface GitHubCallTimeoutOptions {
+  readonly deadlineMs?: number;
+  readonly nowFn?: () => number;
+}
+
 export interface GitHubInstallationTokenProvider {
   createInstallationToken(
     shipitUserId: string,
     installationId: bigint,
+    timeoutOptions?: GitHubCallTimeoutOptions,
   ): Promise<GitHubInstallationAccessToken>;
 }
 
@@ -144,5 +150,6 @@ export interface GitHubRepositoryDiscoveryProvider {
     shipitUserId: string,
     installationId: bigint,
     repositoryId: bigint,
+    timeoutOptions?: GitHubCallTimeoutOptions,
   ): Promise<GitHubInstallationRepositoryLookupResult>;
 }

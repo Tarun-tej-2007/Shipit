@@ -6,8 +6,13 @@ import type {
 import { z } from 'zod';
 import { GitHubApiError, mapUpstreamGitHubError } from './github.errors.js';
 import { githubPositiveBigIntSchema } from './github.identity.js';
+import {
+  DEFAULT_GITHUB_HTTP_REQUEST_TIMEOUT_MS,
+  resolveRemainingRequestTimeoutMs,
+} from './github.sync-reliability.js';
 import type {
   GitHubApiClient,
+  GitHubCallTimeoutOptions,
   GitHubInstallationRepositoryLookupResult,
   GitHubInstallationTokenProvider,
   GitHubRepositoryDiscoveryProvider,
@@ -61,28 +66,58 @@ export function parseGitHubNextPageFromLinkHeader(linkHeader: string | undefined
     const urlMatch = LINK_URL_PATTERN.exec(segment);
     const rawUrl = urlMatch?.[1];
     if (!rawUrl) {
-      throw new GitHubApiError('Malformed GitHub Link pagination header', 502, 502);
+      throw new GitHubApiError('Malformed GitHub Link pagination header', 502, 502, [], undefined, {
+        failureCategory: 'INVALID_UPSTREAM_RESPONSE',
+      });
     }
 
     let parsedUrl: URL;
     try {
       parsedUrl = new URL(rawUrl, 'https://api.github.com');
     } catch {
-      throw new GitHubApiError('Invalid URL in GitHub Link pagination header', 502, 502);
+      throw new GitHubApiError(
+        'Invalid URL in GitHub Link pagination header',
+        502,
+        502,
+        [],
+        undefined,
+        { failureCategory: 'INVALID_UPSTREAM_RESPONSE' },
+      );
     }
 
     if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
-      throw new GitHubApiError('Invalid URL protocol in GitHub Link pagination header', 502, 502);
+      throw new GitHubApiError(
+        'Invalid URL protocol in GitHub Link pagination header',
+        502,
+        502,
+        [],
+        undefined,
+        { failureCategory: 'INVALID_UPSTREAM_RESPONSE' },
+      );
     }
 
     const pageParam = parsedUrl.searchParams.get('page');
     if (!pageParam || !/^[1-9][0-9]*$/.test(pageParam)) {
-      throw new GitHubApiError('Invalid page parameter in GitHub Link pagination header', 502, 502);
+      throw new GitHubApiError(
+        'Invalid page parameter in GitHub Link pagination header',
+        502,
+        502,
+        [],
+        undefined,
+        { failureCategory: 'INVALID_UPSTREAM_RESPONSE' },
+      );
     }
 
     const pageNum = Number(pageParam);
     if (!Number.isSafeInteger(pageNum) || pageNum < 1) {
-      throw new GitHubApiError('Out-of-range page parameter in GitHub Link pagination header', 502, 502);
+      throw new GitHubApiError(
+        'Out-of-range page parameter in GitHub Link pagination header',
+        502,
+        502,
+        [],
+        undefined,
+        { failureCategory: 'INVALID_UPSTREAM_RESPONSE' },
+      );
     }
 
     return pageNum;
@@ -162,6 +197,7 @@ export class GitHubRepositoryDiscoveryService implements GitHubRepositoryDiscove
     shipitUserId: string,
     installationId: bigint,
     targetRepositoryId?: bigint,
+    timeoutOptions?: GitHubCallTimeoutOptions,
   ): Promise<{
     repositories: GitHubRepositorySummary[];
     matchedRepository: GitHubRepositorySummary | null;
@@ -172,6 +208,7 @@ export class GitHubRepositoryDiscoveryService implements GitHubRepositoryDiscove
     const tokenResult = await this.tokenProvider.createInstallationToken(
       shipitUserId,
       installationId,
+      timeoutOptions,
     );
 
     const collected: GitHubRepositorySummary[] = [];
@@ -185,10 +222,16 @@ export class GitHubRepositoryDiscoveryService implements GitHubRepositoryDiscove
     while (fetchedPages < this.maxUpstreamPages) {
       let response;
       try {
+        const timeoutMs = resolveRemainingRequestTimeoutMs(
+          timeoutOptions,
+          DEFAULT_GITHUB_HTTP_REQUEST_TIMEOUT_MS,
+          [tokenResult.token],
+        );
         response = await this.apiClient.request<unknown>({
           method: 'GET',
           path: `/installation/repositories?per_page=${this.upstreamPerPage}&page=${currentPage}`,
           bearerToken: tokenResult.token,
+          timeoutMs,
         });
       } catch (error) {
         throw mapUpstreamGitHubError({
@@ -208,6 +251,8 @@ export class GitHubRepositoryDiscoveryService implements GitHubRepositoryDiscove
           response.status,
           502,
           [tokenResult.token],
+          undefined,
+          { failureCategory: 'INVALID_UPSTREAM_RESPONSE' },
         );
       }
 
@@ -251,7 +296,9 @@ export class GitHubRepositoryDiscoveryService implements GitHubRepositoryDiscove
         nextFromLink = parseGitHubNextPageFromLinkHeader(response.headers.link);
       } catch (error) {
         if (error instanceof GitHubApiError) {
-          throw new GitHubApiError(error.message, response.status, 502, [tokenResult.token]);
+          throw new GitHubApiError(error.message, response.status, 502, [tokenResult.token], undefined, {
+            failureCategory: error.failureCategory ?? 'INVALID_UPSTREAM_RESPONSE',
+          });
         }
         throw error;
       }
@@ -263,6 +310,8 @@ export class GitHubRepositoryDiscoveryService implements GitHubRepositoryDiscove
             response.status,
             502,
             [tokenResult.token],
+            undefined,
+            { failureCategory: 'INVALID_UPSTREAM_RESPONSE' },
           );
         }
 
@@ -317,12 +366,14 @@ export class GitHubRepositoryDiscoveryService implements GitHubRepositoryDiscove
     shipitUserId: string,
     installationId: bigint,
     repositoryId: bigint,
+    timeoutOptions?: GitHubCallTimeoutOptions,
   ): Promise<GitHubInstallationRepositoryLookupResult> {
     const { matchedRepository, truncated, fetchedPages, upstreamTotalCount } =
       await this.fetchInstallationRepositoriesPageCollection(
         shipitUserId,
         installationId,
         repositoryId,
+        timeoutOptions,
       );
     return {
       repository: matchedRepository,

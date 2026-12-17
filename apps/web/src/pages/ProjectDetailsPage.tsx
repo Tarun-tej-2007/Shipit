@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArchiveProjectDialog } from '../components/projects/ArchiveProjectDialog';
 import { EditProjectDialog } from '../components/projects/EditProjectDialog';
+import { ProjectGitHubRepositoryPanel } from '../components/projects/ProjectGitHubRepositoryPanel';
 import { ProjectMembersPanel } from '../components/projects/ProjectMembersPanel';
 import { RoleBadge } from '../components/projects/RoleBadge';
 import { Button } from '../components/ui/Button';
@@ -135,6 +136,9 @@ export function ProjectDetailsPage() {
           </div>
         </dl>
       </Card>
+
+      {/* GitHub Repository Synchronization & Telemetry */}
+      <ProjectGitHubRepositoryPanel project={project} />
 
       {/* Members & RBAC */}
       <ProjectMembersPanel project={project} />

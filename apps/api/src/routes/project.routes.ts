@@ -1,21 +1,30 @@
 import {
   addProjectMemberSchema,
+  createEnvironmentVariableSchema,
+  createProjectEnvironmentSchema,
   createProjectSchema,
   linkProjectGitHubInstallationSchema,
   listProjectsQuerySchema,
+  projectEnvironmentParamsSchema,
+  projectEnvironmentVariableParamsSchema,
   projectIdParamSchema,
   projectMemberParamsSchema,
   selectProjectGitHubRepositorySchema,
+  updateEnvironmentVariableSchema,
+  updateProjectDeploymentConfigSchema,
+  updateProjectEnvironmentSchema,
   updateProjectMemberRoleSchema,
   updateProjectSchema,
 } from '@shipit/shared';
 import { Router } from 'express';
 import { projectController } from '../controllers/project.controller.js';
+import { createProjectDeploymentController } from '../controllers/projectDeployment.controller.js';
 import { createProjectGitHubController } from '../controllers/projectGitHub.controller.js';
 import type { GitHubRepositoryDiscoveryProvider } from '../integrations/github/index.js';
 import { requireAuth } from '../middleware/auth.js';
 import { requireProjectPermission } from '../middleware/projectAuth.js';
 import { validateRequest } from '../middleware/validate.js';
+import type { ProjectDeploymentService } from '../services/projectDeployment.service.js';
 import {
   createProjectGitHubRepositoryService,
   type ProjectGitHubRepositoryService,
@@ -25,6 +34,7 @@ import { asyncHandler } from '../utils/asyncHandler.js';
 export interface CreateProjectRouterOptions {
   readonly gitHubRepositoryDiscoveryService?: GitHubRepositoryDiscoveryProvider;
   readonly projectGitHubRepositoryService?: ProjectGitHubRepositoryService;
+  readonly projectDeploymentService?: ProjectDeploymentService;
 }
 
 export function createProjectRouter(options: CreateProjectRouterOptions = {}): Router {
@@ -37,6 +47,9 @@ export function createProjectRouter(options: CreateProjectRouterOptions = {}): R
         })
       : undefined);
   const projectGitHub = createProjectGitHubController({ repositoryService });
+  const projectDeployment = createProjectDeploymentController({
+    deploymentService: options.projectDeploymentService,
+  });
 
   router.use(requireAuth);
 
@@ -157,6 +170,115 @@ export function createProjectRouter(options: CreateProjectRouterOptions = {}): R
     validateRequest({ params: projectIdParamSchema }),
     requireProjectPermission('github:manage', { hideAccessDeniedAsNotFound: true }),
     asyncHandler(projectGitHub.syncSelectedRepository),
+  );
+
+  router.get(
+    '/:projectId/deployment-config',
+    validateRequest({ params: projectIdParamSchema }),
+    requireProjectPermission('deployment:read', { hideAccessDeniedAsNotFound: true }),
+    asyncHandler(projectDeployment.getDeploymentConfig),
+  );
+
+  router.put(
+    '/:projectId/deployment-config',
+    validateRequest({
+      params: projectIdParamSchema,
+      body: updateProjectDeploymentConfigSchema,
+    }),
+    requireProjectPermission('deployment:manage', { hideAccessDeniedAsNotFound: true }),
+    asyncHandler(projectDeployment.upsertDeploymentConfig),
+  );
+
+  router.patch(
+    '/:projectId/deployment-config',
+    validateRequest({
+      params: projectIdParamSchema,
+      body: updateProjectDeploymentConfigSchema,
+    }),
+    requireProjectPermission('deployment:manage', { hideAccessDeniedAsNotFound: true }),
+    asyncHandler(projectDeployment.upsertDeploymentConfig),
+  );
+
+  router.get(
+    '/:projectId/environments',
+    validateRequest({ params: projectIdParamSchema }),
+    requireProjectPermission('deployment:read', { hideAccessDeniedAsNotFound: true }),
+    asyncHandler(projectDeployment.listEnvironments),
+  );
+
+  router.post(
+    '/:projectId/environments/defaults',
+    validateRequest({ params: projectIdParamSchema }),
+    requireProjectPermission('deployment:manage', { hideAccessDeniedAsNotFound: true }),
+    asyncHandler(projectDeployment.initializeDefaultEnvironments),
+  );
+
+  router.post(
+    '/:projectId/environments',
+    validateRequest({
+      params: projectIdParamSchema,
+      body: createProjectEnvironmentSchema,
+    }),
+    requireProjectPermission('deployment:manage', { hideAccessDeniedAsNotFound: true }),
+    asyncHandler(projectDeployment.createEnvironment),
+  );
+
+  router.get(
+    '/:projectId/environments/:environmentId',
+    validateRequest({ params: projectEnvironmentParamsSchema }),
+    requireProjectPermission('deployment:read', { hideAccessDeniedAsNotFound: true }),
+    asyncHandler(projectDeployment.getEnvironment),
+  );
+
+  router.patch(
+    '/:projectId/environments/:environmentId',
+    validateRequest({
+      params: projectEnvironmentParamsSchema,
+      body: updateProjectEnvironmentSchema,
+    }),
+    requireProjectPermission('deployment:manage', { hideAccessDeniedAsNotFound: true }),
+    asyncHandler(projectDeployment.updateEnvironment),
+  );
+
+  router.delete(
+    '/:projectId/environments/:environmentId',
+    validateRequest({ params: projectEnvironmentParamsSchema }),
+    requireProjectPermission('deployment:manage', { hideAccessDeniedAsNotFound: true }),
+    asyncHandler(projectDeployment.deleteEnvironment),
+  );
+
+  router.get(
+    '/:projectId/environments/:environmentId/variables',
+    validateRequest({ params: projectEnvironmentParamsSchema }),
+    requireProjectPermission('deployment:read', { hideAccessDeniedAsNotFound: true }),
+    asyncHandler(projectDeployment.listEnvironmentVariables),
+  );
+
+  router.post(
+    '/:projectId/environments/:environmentId/variables',
+    validateRequest({
+      params: projectEnvironmentParamsSchema,
+      body: createEnvironmentVariableSchema,
+    }),
+    requireProjectPermission('deployment:manage', { hideAccessDeniedAsNotFound: true }),
+    asyncHandler(projectDeployment.createEnvironmentVariable),
+  );
+
+  router.patch(
+    '/:projectId/environments/:environmentId/variables/:variableId',
+    validateRequest({
+      params: projectEnvironmentVariableParamsSchema,
+      body: updateEnvironmentVariableSchema,
+    }),
+    requireProjectPermission('deployment:manage', { hideAccessDeniedAsNotFound: true }),
+    asyncHandler(projectDeployment.updateEnvironmentVariable),
+  );
+
+  router.delete(
+    '/:projectId/environments/:environmentId/variables/:variableId',
+    validateRequest({ params: projectEnvironmentVariableParamsSchema }),
+    requireProjectPermission('deployment:manage', { hideAccessDeniedAsNotFound: true }),
+    asyncHandler(projectDeployment.deleteEnvironmentVariable),
   );
 
   return router;

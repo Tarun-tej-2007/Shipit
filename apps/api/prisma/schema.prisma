@@ -48,6 +48,52 @@ enum ProjectGitHubRepositorySyncOperationState {
   FAILED
 }
 
+enum DeploymentFramework {
+  NONE
+  NEXTJS
+  VITE
+  REACT
+  NODE
+  EXPRESS
+  NESTJS
+  FASTAPI
+  DJANGO
+  GO
+  RUST
+  DOCKER
+  STATIC
+  CUSTOM
+}
+
+enum DeploymentRuntime {
+  NODEJS
+  PYTHON
+  GO
+  RUST
+  DOCKER
+  STATIC
+  CUSTOM
+}
+
+enum DeploymentPackageManager {
+  NPM
+  PNPM
+  YARN
+  BUN
+  PIP
+  POETRY
+  UV
+  GO
+  CARGO
+  NONE
+}
+
+enum ProjectEnvironmentType {
+  DEVELOPMENT
+  PREVIEW
+  PRODUCTION
+}
+
 model User {
   id           String   @id @default(uuid()) @db.Uuid
   email        String   @unique
@@ -61,8 +107,12 @@ model User {
   ownedProjects                    Project[]                   @relation("ProjectOwner")
   projectMemberships               ProjectMember[]
   connectedGitHubInstallations     GitHubInstallation[]        @relation("ConnectedGitHubInstallations")
-  linkedProjectGitHubInstallations ProjectGitHubInstallation[] @relation("LinkedProjectGitHubInstallations")
-  selectedProjectGitHubRepositories ProjectGitHubRepository[]  @relation("SelectedProjectGitHubRepositories")
+  linkedProjectGitHubInstallations  ProjectGitHubInstallation[]  @relation("LinkedProjectGitHubInstallations")
+  selectedProjectGitHubRepositories ProjectGitHubRepository[]    @relation("SelectedProjectGitHubRepositories")
+  updatedDeploymentConfigs          ProjectDeploymentConfig[]    @relation("UpdatedDeploymentConfigs")
+  createdProjectEnvironments        ProjectEnvironment[]         @relation("CreatedProjectEnvironments")
+  createdEnvironmentVariables       ProjectEnvironmentVariable[] @relation("CreatedEnvironmentVariables")
+  updatedEnvironmentVariables       ProjectEnvironmentVariable[] @relation("UpdatedEnvironmentVariables")
 
   @@map("users")
 }
@@ -104,6 +154,9 @@ model Project {
   members                ProjectMember[]
   githubInstallationLink ProjectGitHubInstallation?
   githubRepository       ProjectGitHubRepository?
+  deploymentConfig       ProjectDeploymentConfig?
+  environments           ProjectEnvironment[]
+  environmentVariables   ProjectEnvironmentVariable[]
 
   @@index([ownerId])
   @@index([archivedAt])
@@ -208,6 +261,7 @@ model ProjectGitHubRepository {
   project                   Project                   @relation(fields: [projectId], references: [id], onDelete: Cascade)
   projectGitHubInstallation ProjectGitHubInstallation @relation(fields: [projectGitHubInstallationId], references: [id], onDelete: Cascade)
   selectedByUser            User                      @relation("SelectedProjectGitHubRepositories", fields: [selectedByUserId], references: [id], onDelete: Restrict)
+  deploymentConfigs         ProjectDeploymentConfig[]
 
   @@index([projectGitHubInstallationId])
   @@index([githubInstallationId])
@@ -229,4 +283,85 @@ model GitHubWebhookDelivery {
   @@index([event, action])
   @@index([githubInstallationId])
   @@map("github_webhook_deliveries")
+}
+
+model ProjectDeploymentConfig {
+  id                          String                   @id @default(uuid()) @db.Uuid
+  projectId                   String                   @unique @map("project_id") @db.Uuid
+  projectGitHubRepositoryId   String?                  @map("project_github_repository_id") @db.Uuid
+  githubRepositoryId          BigInt?                  @map("github_repository_id")
+  framework                   DeploymentFramework      @default(NONE)
+  runtime                     DeploymentRuntime        @default(CUSTOM)
+  runtimeVersion              String?                  @map("runtime_version")
+  packageManager              DeploymentPackageManager? @map("package_manager")
+  installCommand              String?                  @map("install_command")
+  buildCommand                String?                  @map("build_command")
+  startCommand                String?                  @map("start_command")
+  rootDirectory               String                   @default(".") @map("root_directory")
+  outputDirectory             String?                  @map("output_directory")
+  buildMetadata               Json                     @default("{}") @map("build_metadata")
+  updatedByUserId             String                   @map("updated_by_user_id") @db.Uuid
+  createdAt                   DateTime                 @default(now()) @map("created_at")
+  updatedAt                   DateTime                 @updatedAt @map("updated_at")
+
+  project                 Project                  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  projectGitHubRepository ProjectGitHubRepository? @relation(fields: [projectGitHubRepositoryId], references: [id], onDelete: SetNull)
+  updatedByUser           User                     @relation("UpdatedDeploymentConfigs", fields: [updatedByUserId], references: [id], onDelete: Restrict)
+
+  @@index([projectGitHubRepositoryId])
+  @@index([githubRepositoryId])
+  @@index([updatedByUserId])
+  @@map("project_deployment_configs")
+}
+
+model ProjectEnvironment {
+  id                        String                 @id @default(uuid()) @db.Uuid
+  projectId                 String                 @map("project_id") @db.Uuid
+  type                      ProjectEnvironmentType
+  name                      String
+  slug                      String
+  description               String?
+  branch                    String?
+  autoDeploy                Boolean                @default(false) @map("auto_deploy")
+  isDefault                 Boolean                @default(false) @map("is_default")
+  deploymentConfigOverrides Json                   @default("{}") @map("deployment_config_overrides")
+  createdByUserId           String                 @map("created_by_user_id") @db.Uuid
+  createdAt                 DateTime               @default(now()) @map("created_at")
+  updatedAt                 DateTime               @updatedAt @map("updated_at")
+
+  project       Project                      @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  createdByUser User                         @relation("CreatedProjectEnvironments", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  variables     ProjectEnvironmentVariable[]
+
+  @@unique([projectId, type])
+  @@unique([projectId, slug])
+  @@unique([id, projectId])
+  @@index([projectId])
+  @@index([createdByUserId])
+  @@map("project_environments")
+}
+
+model ProjectEnvironmentVariable {
+  id              String   @id @default(uuid()) @db.Uuid
+  projectId       String   @map("project_id") @db.Uuid
+  environmentId   String   @map("environment_id") @db.Uuid
+  key             String
+  isSecret        Boolean  @default(true) @map("is_secret")
+  encryptedValue  String   @map("encrypted_value")
+  encryptionKeyId String   @map("encryption_key_id")
+  createdByUserId String   @map("created_by_user_id") @db.Uuid
+  updatedByUserId String   @map("updated_by_user_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  project       Project            @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  environment   ProjectEnvironment @relation(fields: [environmentId, projectId], references: [id, projectId], onDelete: Cascade)
+  createdByUser User               @relation("CreatedEnvironmentVariables", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  updatedByUser User               @relation("UpdatedEnvironmentVariables", fields: [updatedByUserId], references: [id], onDelete: Restrict)
+
+  @@unique([environmentId, key])
+  @@index([projectId])
+  @@index([environmentId])
+  @@index([environmentId, projectId])
+  @@map("project_environment_variables")
 }

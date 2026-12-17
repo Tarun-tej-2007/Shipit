@@ -12,7 +12,9 @@ export type ProjectPermission =
   | 'member:manage'
   | 'member:manage_owner'
   | 'github:read'
-  | 'github:manage';
+  | 'github:manage'
+  | 'deployment:read'
+  | 'deployment:manage';
 
 const ROLE_PERMISSIONS: Readonly<Record<ProjectRole, ReadonlySet<ProjectPermission>>> = {
   OWNER: new Set<ProjectPermission>([
@@ -25,6 +27,8 @@ const ROLE_PERMISSIONS: Readonly<Record<ProjectRole, ReadonlySet<ProjectPermissi
     'member:manage_owner',
     'github:read',
     'github:manage',
+    'deployment:read',
+    'deployment:manage',
   ]),
   ADMIN: new Set<ProjectPermission>([
     'project:read',
@@ -34,14 +38,22 @@ const ROLE_PERMISSIONS: Readonly<Record<ProjectRole, ReadonlySet<ProjectPermissi
     'member:manage',
     'github:read',
     'github:manage',
+    'deployment:read',
+    'deployment:manage',
   ]),
   DEVELOPER: new Set<ProjectPermission>([
     'project:read',
     'project:dev_operations',
     'member:read',
     'github:read',
+    'deployment:read',
   ]),
-  VIEWER: new Set<ProjectPermission>(['project:read', 'member:read', 'github:read']),
+  VIEWER: new Set<ProjectPermission>([
+    'project:read',
+    'member:read',
+    'github:read',
+    'deployment:read',
+  ]),
 };
 
 export interface AuthorizeProjectAccessOptions {

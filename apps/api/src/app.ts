@@ -13,6 +13,7 @@ import { requestIdMiddleware } from './middleware/requestId.js';
 import { requestLoggerMiddleware } from './middleware/requestLogger.js';
 import { createV1Router } from './routes/index.js';
 import { createProjectRouter } from './routes/project.routes.js';
+import type { ProjectDeploymentService } from './services/projectDeployment.service.js';
 import type { ProjectGitHubRepositoryService } from './services/projectGitHubRepository.service.js';
 
 const GITHUB_WEBHOOK_PATH = '/api/v1/github/webhooks';
@@ -22,6 +23,7 @@ export interface CreateAppOptions {
   readonly gitHubWebhookService?: GitHubWebhookService;
   readonly gitHubRepositoryDiscoveryService?: GitHubRepositoryDiscoveryProvider;
   readonly projectGitHubRepositoryService?: ProjectGitHubRepositoryService;
+  readonly projectDeploymentService?: ProjectDeploymentService;
 }
 
 export function createApp(options: CreateAppOptions = {}): Express {
@@ -53,6 +55,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
       gitHubWebhookService: options.gitHubWebhookService,
       gitHubRepositoryDiscoveryService: options.gitHubRepositoryDiscoveryService,
       projectGitHubRepositoryService: options.projectGitHubRepositoryService,
+      projectDeploymentService: options.projectDeploymentService,
     }),
   );
   app.use(
@@ -60,6 +63,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
     createProjectRouter({
       gitHubRepositoryDiscoveryService: options.gitHubRepositoryDiscoveryService,
       projectGitHubRepositoryService: options.projectGitHubRepositoryService,
+      projectDeploymentService: options.projectDeploymentService,
     }),
   );
 

@@ -82,6 +82,107 @@ const envSchema = z.object({
     .transform((val) => (val && val.trim().length > 0 ? val.trim() : undefined)),
 });
 
+export interface SecretEncryptionKeyRing {
+  readonly configured: boolean;
+  readonly activeKeyId: string | null;
+  readonly keys: ReadonlyMap<string, Buffer>;
+}
+
+const ENCRYPTION_KEY_ID_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
+const HEX_256_BIT_PATTERN = /^[0-9a-fA-F]{64}$/;
+
+function decodeAes256KeyMaterial(rawKey: string, envVarName: string): Buffer {
+  const trimmed = rawKey.trim();
+  if (HEX_256_BIT_PATTERN.test(trimmed)) {
+    return Buffer.from(trimmed, 'hex');
+  }
+
+  // Normalize base64url to standard base64 if needed
+  const normalizedBase64 = trimmed.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = normalizedBase64.padEnd(
+    normalizedBase64.length + ((4 - (normalizedBase64.length % 4)) % 4),
+    '=',
+  );
+  const decoded = Buffer.from(padded, 'base64');
+  if (decoded.length !== 32) {
+    throw new Error(
+      `Invalid environment configuration:\n  - ${envVarName}: must decode to exactly 32 bytes (64 hex chars or 32-byte base64)`,
+    );
+  }
+  return decoded;
+}
+
+export function parseSecretEncryptionEnv(
+  rawEnv: Record<string, string | undefined> = process.env,
+): SecretEncryptionKeyRing {
+  const rawPrimaryKey = rawEnv.ENV_VAR_ENCRYPTION_KEY?.trim();
+  const rawKeyId = rawEnv.ENV_VAR_ENCRYPTION_KEY_ID?.trim();
+  const rawPreviousKeys = rawEnv.ENV_VAR_ENCRYPTION_PREVIOUS_KEYS?.trim();
+
+  if (!rawPrimaryKey) {
+    if (rawPreviousKeys) {
+      throw new Error(
+        'Invalid environment configuration:\n  - ENV_VAR_ENCRYPTION_KEY: active ENV_VAR_ENCRYPTION_KEY is required when ENV_VAR_ENCRYPTION_PREVIOUS_KEYS is provided',
+      );
+    }
+    return Object.freeze({
+      configured: false,
+      activeKeyId: null,
+      keys: new Map<string, Buffer>(),
+    });
+  }
+
+  const activeKeyId = rawKeyId && rawKeyId.length > 0 ? rawKeyId : 'v1';
+  if (!ENCRYPTION_KEY_ID_PATTERN.test(activeKeyId)) {
+    throw new Error(
+      'Invalid environment configuration:\n  - ENV_VAR_ENCRYPTION_KEY_ID: must match /^[A-Za-z0-9_-]{1,32}$/',
+    );
+  }
+
+  const keys = new Map<string, Buffer>();
+  keys.set(activeKeyId, decodeAes256KeyMaterial(rawPrimaryKey, 'ENV_VAR_ENCRYPTION_KEY'));
+
+  if (rawPreviousKeys && rawPreviousKeys.length > 0) {
+    const entries = rawPreviousKeys
+      .split(',')
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0);
+
+    for (const entry of entries) {
+      const separatorIdx = entry.indexOf(':');
+      if (separatorIdx <= 0 || separatorIdx === entry.length - 1) {
+        throw new Error(
+          'Invalid environment configuration:\n  - ENV_VAR_ENCRYPTION_PREVIOUS_KEYS: each comma-separated entry must use <keyId>:<keyMaterial> format',
+        );
+      }
+
+      const prevKeyId = entry.slice(0, separatorIdx).trim();
+      const prevKeyMaterial = entry.slice(separatorIdx + 1).trim();
+      if (!ENCRYPTION_KEY_ID_PATTERN.test(prevKeyId)) {
+        throw new Error(
+          `Invalid environment configuration:\n  - ENV_VAR_ENCRYPTION_PREVIOUS_KEYS: invalid key ID '${prevKeyId}'`,
+        );
+      }
+      if (keys.has(prevKeyId)) {
+        throw new Error(
+          `Invalid environment configuration:\n  - ENV_VAR_ENCRYPTION_PREVIOUS_KEYS: duplicate key ID '${prevKeyId}'`,
+        );
+      }
+
+      keys.set(
+        prevKeyId,
+        decodeAes256KeyMaterial(prevKeyMaterial, `ENV_VAR_ENCRYPTION_PREVIOUS_KEYS[${prevKeyId}]`),
+      );
+    }
+  }
+
+  return Object.freeze({
+    configured: true,
+    activeKeyId,
+    keys,
+  });
+}
+
 export type AppEnv = Readonly<
   z.infer<typeof envSchema> & {
     isDevelopment: boolean;
@@ -90,6 +191,7 @@ export type AppEnv = Readonly<
     resolvedLogLevel: string;
     corsOrigins: string[];
     github: GitHubIntegrationEnv;
+    secretEncryption: SecretEncryptionKeyRing;
   }
 >;
 
@@ -119,6 +221,7 @@ export function parseEnv(rawEnv: Record<string, string | undefined> = process.en
   }
 
   const github = parseGitHubEnv(rawEnv);
+  const secretEncryption = parseSecretEncryptionEnv(rawEnv);
 
   if (isProduction && github.enabled && !data.REDIS_URL) {
     throw new Error(
@@ -134,6 +237,7 @@ export function parseEnv(rawEnv: Record<string, string | undefined> = process.en
     resolvedLogLevel,
     corsOrigins,
     github,
+    secretEncryption,
   });
 }
 

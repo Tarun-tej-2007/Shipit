@@ -13,6 +13,7 @@ import {
 import type {
   GitHubApiClient,
   GitHubCallTimeoutOptions,
+  GitHubInstallationAccessToken,
   GitHubInstallationRepositoryLookupResult,
   GitHubInstallationTokenProvider,
   GitHubRepositoryDiscoveryProvider,
@@ -198,6 +199,7 @@ export class GitHubRepositoryDiscoveryService implements GitHubRepositoryDiscove
     installationId: bigint,
     targetRepositoryId?: bigint,
     timeoutOptions?: GitHubCallTimeoutOptions,
+    preissuedToken?: GitHubInstallationAccessToken,
   ): Promise<{
     repositories: GitHubRepositorySummary[];
     matchedRepository: GitHubRepositorySummary | null;
@@ -205,11 +207,13 @@ export class GitHubRepositoryDiscoveryService implements GitHubRepositoryDiscove
     fetchedPages: number;
     upstreamTotalCount: number;
   }> {
-    const tokenResult = await this.tokenProvider.createInstallationToken(
-      shipitUserId,
-      installationId,
-      timeoutOptions,
-    );
+    const tokenResult =
+      preissuedToken ??
+      (await this.tokenProvider.createInstallationToken(
+        shipitUserId,
+        installationId,
+        timeoutOptions,
+      ));
 
     const collected: GitHubRepositorySummary[] = [];
     const seenIds = new Set<bigint>();
@@ -374,6 +378,28 @@ export class GitHubRepositoryDiscoveryService implements GitHubRepositoryDiscove
         installationId,
         repositoryId,
         timeoutOptions,
+      );
+    return {
+      repository: matchedRepository,
+      truncated,
+      fetchedPages,
+      upstreamTotalCount,
+    };
+  }
+
+  public async inspectInstallationRepositoryWithToken(
+    shipitUserId: string,
+    tokenResult: GitHubInstallationAccessToken,
+    repositoryId: bigint,
+    timeoutOptions?: GitHubCallTimeoutOptions,
+  ): Promise<GitHubInstallationRepositoryLookupResult> {
+    const { matchedRepository, truncated, fetchedPages, upstreamTotalCount } =
+      await this.fetchInstallationRepositoriesPageCollection(
+        shipitUserId,
+        tokenResult.installationId,
+        repositoryId,
+        timeoutOptions,
+        tokenResult,
       );
     return {
       repository: matchedRepository,

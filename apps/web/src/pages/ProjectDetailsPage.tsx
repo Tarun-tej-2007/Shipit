@@ -4,6 +4,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArchiveProjectDialog } from '../components/projects/ArchiveProjectDialog';
 import { EditProjectDialog } from '../components/projects/EditProjectDialog';
 import { ProjectDeploymentConfigPanel } from '../components/projects/ProjectDeploymentConfigPanel';
+import { ProjectDeploymentsPanel } from '../components/projects/ProjectDeploymentsPanel';
 import { ProjectEnvironmentsPanel } from '../components/projects/ProjectEnvironmentsPanel';
 import { ProjectGitHubRepositoryPanel } from '../components/projects/ProjectGitHubRepositoryPanel';
 import { ProjectMembersPanel } from '../components/projects/ProjectMembersPanel';
@@ -147,6 +148,9 @@ export function ProjectDetailsPage() {
 
       {/* Environments & Encrypted Variables */}
       <ProjectEnvironmentsPanel project={project} />
+
+      {/* Deployment Lifecycle & History */}
+      <ProjectDeploymentsPanel project={project} />
 
       {/* Members & RBAC */}
       <ProjectMembersPanel project={project} />

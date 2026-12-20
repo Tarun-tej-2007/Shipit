@@ -388,6 +388,157 @@ export const environmentVariableDtoSchema = z.object({
   updatedAt: z.string().datetime(),
 });
 
+export const DEPLOYMENT_STATUSES = ['QUEUED', 'CANCELLED'] as const;
+
+export const deploymentStatusSchema = z.enum(DEPLOYMENT_STATUSES);
+
+const SAFE_GIT_REF_PATTERN = /^[A-Za-z0-9._/-]{1,200}$/;
+
+function isSafeGitRef(value: string): boolean {
+  if (!SAFE_GIT_REF_PATTERN.test(value)) {
+    return false;
+  }
+  if (
+    value.startsWith('/') ||
+    value.endsWith('/') ||
+    value.startsWith('-') ||
+    value.startsWith('.') ||
+    value.endsWith('.') ||
+    value.endsWith('.lock') ||
+    value.includes('..') ||
+    value.includes('//')
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export const deploymentGitRefSchema = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+  z
+    .string()
+    .trim()
+    .min(1, 'Git reference cannot be empty')
+    .max(200, 'Git reference must not exceed 200 characters')
+    .refine(isSafeGitRef, 'Git reference contains invalid or unsafe path characters')
+    .optional(),
+);
+
+export const deploymentIdempotencyKeySchema = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+  z
+    .string()
+    .trim()
+    .min(8, 'Idempotency key must be at least 8 characters long')
+    .max(128, 'Idempotency key must not exceed 128 characters')
+    .regex(
+      /^[A-Za-z0-9._:-]+$/,
+      'Idempotency key may only contain letters, digits, dots, underscores, colons, and hyphens',
+    )
+    .optional(),
+);
+
+export const deploymentCommitShaSchema = z
+  .string()
+  .trim()
+  .regex(/^[0-9a-fA-F]{40,64}$/, 'Commit SHA must be a valid full hexadecimal Git commit hash');
+
+export const createProjectDeploymentSchema = z.object({
+  environmentId: z.string().uuid('Invalid environment ID'),
+  ref: deploymentGitRefSchema,
+  idempotencyKey: deploymentIdempotencyKeySchema,
+});
+
+export const cancelProjectDeploymentSchema = z
+  .object({
+    reason: z.preprocess(
+      (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+      z
+        .string()
+        .trim()
+        .max(300, 'Cancellation reason must not exceed 300 characters')
+        .refine((val) => !val.includes('\0'), 'Reason cannot contain null bytes')
+        .optional(),
+    ),
+  })
+  .optional()
+  .default({});
+
+export const projectDeploymentParamsSchema = z.object({
+  projectId: z.string().uuid('Invalid project ID'),
+  deploymentId: z.string().uuid('Invalid deployment ID'),
+});
+
+export const listProjectDeploymentsQuerySchema = z.object({
+  page: z.coerce.number().int().min(1, 'Page must be at least 1').default(1),
+  limit: z.coerce
+    .number()
+    .int()
+    .min(1, 'Limit must be at least 1')
+    .max(50, 'Limit must not exceed 50')
+    .default(20),
+  environmentId: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    z.string().uuid('Invalid environment ID').optional(),
+  ),
+  status: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    deploymentStatusSchema.optional(),
+  ),
+});
+
+export const deploymentActorUserDtoSchema = z.object({
+  id: z.string().uuid(),
+  name: z.string(),
+  email: z.string().email(),
+});
+
+export const deploymentDtoSchema = z.object({
+  id: z.string().uuid(),
+  projectId: z.string().uuid(),
+  environmentId: z.string().uuid().nullable(),
+  environmentType: projectEnvironmentTypeSchema,
+  environmentName: z.string(),
+  environmentSlug: z.string(),
+  projectGitHubRepositoryId: z.string().uuid().nullable(),
+  githubInstallationId: githubNumericIdStringSchema,
+  githubRepositoryId: githubNumericIdStringSchema,
+  repositoryOwner: z.string(),
+  repositoryName: z.string(),
+  repositoryFullName: z.string(),
+  repositoryHtmlUrl: z.string().url(),
+  repositoryIsPrivate: z.boolean(),
+  repositoryDefaultBranch: z.string(),
+  gitRef: z.string(),
+  commitSha: deploymentCommitShaSchema,
+  commitMessage: z.string().nullable(),
+  status: deploymentStatusSchema,
+  statusReason: z.string().nullable(),
+  framework: deploymentFrameworkSchema,
+  runtime: deploymentRuntimeSchema,
+  runtimeVersion: z.string().nullable(),
+  packageManager: deploymentPackageManagerSchema.nullable(),
+  installCommand: z.string().nullable(),
+  buildCommand: z.string().nullable(),
+  startCommand: z.string().nullable(),
+  rootDirectory: z.string(),
+  outputDirectory: z.string().nullable(),
+  buildMetadata: deploymentBuildMetadataSchema,
+  environmentConfigOverrides: environmentDeploymentOverridesSchema,
+  createdByUser: deploymentActorUserDtoSchema,
+  cancelledByUser: deploymentActorUserDtoSchema.nullable(),
+  queuedAt: z.string().datetime(),
+  cancelledAt: z.string().datetime().nullable(),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+});
+
+export type DeploymentStatus = z.infer<typeof deploymentStatusSchema>;
+export type CreateProjectDeploymentInput = z.infer<typeof createProjectDeploymentSchema>;
+export type CancelProjectDeploymentInput = z.infer<typeof cancelProjectDeploymentSchema>;
+export type ProjectDeploymentParams = z.infer<typeof projectDeploymentParamsSchema>;
+export type ListProjectDeploymentsQuery = z.infer<typeof listProjectDeploymentsQuerySchema>;
+
 export type DeploymentFramework = z.infer<typeof deploymentFrameworkSchema>;
 export type DeploymentRuntime = z.infer<typeof deploymentRuntimeSchema>;
 export type DeploymentPackageManager = z.infer<typeof deploymentPackageManagerSchema>;

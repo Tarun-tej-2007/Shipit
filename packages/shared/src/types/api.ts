@@ -3,6 +3,7 @@ import type {
   DeploymentFramework,
   DeploymentPackageManager,
   DeploymentRuntime,
+  DeploymentStatus,
   EnvironmentDeploymentOverrides,
   ProjectEnvironmentType,
 } from '../schemas/deployment.schema.js';
@@ -342,4 +343,55 @@ export interface EnvironmentVariableDTO {
   updatedByUserId: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface DeploymentActorUserDTO {
+  id: string;
+  name: string;
+  email: string;
+}
+
+export interface DeploymentDTO {
+  id: string;
+  projectId: string;
+  environmentId: string | null;
+  environmentType: ProjectEnvironmentType;
+  environmentName: string;
+  environmentSlug: string;
+  projectGitHubRepositoryId: string | null;
+  githubInstallationId: string;
+  githubRepositoryId: string;
+  repositoryOwner: string;
+  repositoryName: string;
+  repositoryFullName: string;
+  repositoryHtmlUrl: string;
+  repositoryIsPrivate: boolean;
+  repositoryDefaultBranch: string;
+  gitRef: string;
+  commitSha: string;
+  commitMessage: string | null;
+  status: DeploymentStatus;
+  statusReason: string | null;
+  framework: DeploymentFramework;
+  runtime: DeploymentRuntime;
+  runtimeVersion: string | null;
+  packageManager: DeploymentPackageManager | null;
+  installCommand: string | null;
+  buildCommand: string | null;
+  startCommand: string | null;
+  rootDirectory: string;
+  outputDirectory: string | null;
+  buildMetadata: DeploymentBuildMetadata;
+  environmentConfigOverrides: EnvironmentDeploymentOverrides;
+  createdByUser: DeploymentActorUserDTO;
+  cancelledByUser: DeploymentActorUserDTO | null;
+  queuedAt: string;
+  cancelledAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PaginatedDeploymentsResponse {
+  items: DeploymentDTO[];
+  pagination: PaginationMeta;
 }

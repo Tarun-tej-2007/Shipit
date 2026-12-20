@@ -1,10 +1,14 @@
 import {
   addProjectMemberSchema,
+  cancelProjectDeploymentSchema,
   createEnvironmentVariableSchema,
+  createProjectDeploymentSchema,
   createProjectEnvironmentSchema,
   createProjectSchema,
   linkProjectGitHubInstallationSchema,
+  listProjectDeploymentsQuerySchema,
   listProjectsQuerySchema,
+  projectDeploymentParamsSchema,
   projectEnvironmentParamsSchema,
   projectEnvironmentVariableParamsSchema,
   projectIdParamSchema,
@@ -17,13 +21,18 @@ import {
   updateProjectSchema,
 } from '@shipit/shared';
 import { Router } from 'express';
+import { createDeploymentController } from '../controllers/deployment.controller.js';
 import { projectController } from '../controllers/project.controller.js';
 import { createProjectDeploymentController } from '../controllers/projectDeployment.controller.js';
 import { createProjectGitHubController } from '../controllers/projectGitHub.controller.js';
-import type { GitHubRepositoryDiscoveryProvider } from '../integrations/github/index.js';
+import type {
+  GitHubRepositoryDiscoveryProvider,
+  GitHubSourceResolutionProvider,
+} from '../integrations/github/index.js';
 import { requireAuth } from '../middleware/auth.js';
 import { requireProjectPermission } from '../middleware/projectAuth.js';
 import { validateRequest } from '../middleware/validate.js';
+import { createDeploymentService, type DeploymentService } from '../services/deployment.service.js';
 import type { ProjectDeploymentService } from '../services/projectDeployment.service.js';
 import {
   createProjectGitHubRepositoryService,
@@ -33,8 +42,10 @@ import { asyncHandler } from '../utils/asyncHandler.js';
 
 export interface CreateProjectRouterOptions {
   readonly gitHubRepositoryDiscoveryService?: GitHubRepositoryDiscoveryProvider;
+  readonly gitHubSourceResolutionService?: GitHubSourceResolutionProvider;
   readonly projectGitHubRepositoryService?: ProjectGitHubRepositoryService;
   readonly projectDeploymentService?: ProjectDeploymentService;
+  readonly deploymentService?: DeploymentService;
 }
 
 export function createProjectRouter(options: CreateProjectRouterOptions = {}): Router {
@@ -50,6 +61,12 @@ export function createProjectRouter(options: CreateProjectRouterOptions = {}): R
   const projectDeployment = createProjectDeploymentController({
     deploymentService: options.projectDeploymentService,
   });
+  const deploymentLifecycleService =
+    options.deploymentService ??
+    (options.gitHubSourceResolutionService
+      ? createDeploymentService({ sourceResolver: options.gitHubSourceResolutionService })
+      : undefined);
+  const deployments = createDeploymentController({ deploymentLifecycleService });
 
   router.use(requireAuth);
 
@@ -279,6 +296,53 @@ export function createProjectRouter(options: CreateProjectRouterOptions = {}): R
     validateRequest({ params: projectEnvironmentVariableParamsSchema }),
     requireProjectPermission('deployment:manage', { hideAccessDeniedAsNotFound: true }),
     asyncHandler(projectDeployment.deleteEnvironmentVariable),
+  );
+
+  router.get(
+    '/:projectId/environments/:environmentId/deployments',
+    validateRequest({
+      params: projectEnvironmentParamsSchema,
+      query: listProjectDeploymentsQuerySchema,
+    }),
+    requireProjectPermission('deployment:read', { hideAccessDeniedAsNotFound: true }),
+    asyncHandler(deployments.listEnvironmentDeployments),
+  );
+
+  router.get(
+    '/:projectId/deployments',
+    validateRequest({
+      params: projectIdParamSchema,
+      query: listProjectDeploymentsQuerySchema,
+    }),
+    requireProjectPermission('deployment:read', { hideAccessDeniedAsNotFound: true }),
+    asyncHandler(deployments.listDeployments),
+  );
+
+  router.post(
+    '/:projectId/deployments',
+    validateRequest({
+      params: projectIdParamSchema,
+      body: createProjectDeploymentSchema,
+    }),
+    requireProjectPermission('deployment:manage', { hideAccessDeniedAsNotFound: true }),
+    asyncHandler(deployments.createDeployment),
+  );
+
+  router.get(
+    '/:projectId/deployments/:deploymentId',
+    validateRequest({ params: projectDeploymentParamsSchema }),
+    requireProjectPermission('deployment:read', { hideAccessDeniedAsNotFound: true }),
+    asyncHandler(deployments.getDeployment),
+  );
+
+  router.post(
+    '/:projectId/deployments/:deploymentId/cancel',
+    validateRequest({
+      params: projectDeploymentParamsSchema,
+      body: cancelProjectDeploymentSchema,
+    }),
+    requireProjectPermission('deployment:manage', { hideAccessDeniedAsNotFound: true }),
+    asyncHandler(deployments.cancelDeployment),
   );
 
   return router;

@@ -1,12 +1,17 @@
 import type {
   AddProjectMemberInput,
   ArchiveProjectResponse,
+  CancelProjectDeploymentInput,
   CreateEnvironmentVariableInput,
+  CreateProjectDeploymentInput,
   CreateProjectEnvironmentInput,
   CreateProjectInput,
+  DeploymentDTO,
   EnvironmentVariableDTO,
+  ListProjectDeploymentsQuery,
   ListProjectsQuery,
   MessageResponse,
+  PaginatedDeploymentsResponse,
   PaginatedProjectsResponse,
   ProjectDeploymentConfigConnectionDTO,
   ProjectDetailDTO,
@@ -34,6 +39,10 @@ export const projectQueryKeys = {
   environments: (projectId: string) => ['projects', 'environments', projectId] as const,
   environmentVariables: (projectId: string, environmentId: string) =>
     ['projects', 'environments', projectId, environmentId, 'variables'] as const,
+  deployments: (projectId: string, params: Partial<ListProjectDeploymentsQuery>) =>
+    ['projects', 'deployments', projectId, params] as const,
+  deploymentDetail: (projectId: string, deploymentId: string) =>
+    ['projects', 'deployments', projectId, 'detail', deploymentId] as const,
 };
 
 export function useProjectsList(params: ListProjectsQuery) {
@@ -417,6 +426,94 @@ export function useDeleteEnvironmentVariable(projectId: string, environmentId: s
         queryKey: projectQueryKeys.environmentVariables(projectId, environmentId),
       });
       void queryClient.invalidateQueries({ queryKey: projectQueryKeys.environments(projectId) });
+    },
+  });
+}
+
+export function useProjectDeployments(
+  projectId: string,
+  params: Partial<ListProjectDeploymentsQuery> = {},
+) {
+  const { authedRequest } = useAuth();
+  const page = params.page ?? 1;
+  const limit = params.limit ?? 10;
+
+  return useQuery({
+    queryKey: projectQueryKeys.deployments(projectId, {
+      page,
+      limit,
+      environmentId: params.environmentId,
+      status: params.status,
+    }),
+    queryFn: () => {
+      const search = new URLSearchParams();
+      search.set('page', String(page));
+      search.set('limit', String(limit));
+      if (params.environmentId) {
+        search.set('environmentId', params.environmentId);
+      }
+      if (params.status) {
+        search.set('status', params.status);
+      }
+      return authedRequest<PaginatedDeploymentsResponse>(
+        `/projects/${projectId}/deployments?${search.toString()}`,
+      );
+    },
+    enabled: Boolean(projectId),
+  });
+}
+
+export function useProjectDeploymentDetail(projectId: string, deploymentId: string | null) {
+  const { authedRequest } = useAuth();
+
+  return useQuery({
+    queryKey: projectQueryKeys.deploymentDetail(projectId, deploymentId ?? 'none'),
+    queryFn: () =>
+      authedRequest<DeploymentDTO>(`/projects/${projectId}/deployments/${deploymentId}`),
+    enabled: Boolean(projectId) && Boolean(deploymentId),
+  });
+}
+
+export function useCreateProjectDeployment(projectId: string) {
+  const { authedRequest } = useAuth();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (input: CreateProjectDeploymentInput) =>
+      authedRequest<DeploymentDTO>(`/projects/${projectId}/deployments`, {
+        method: 'POST',
+        body: input,
+      }),
+    onSuccess: (created) => {
+      queryClient.setQueryData(projectQueryKeys.deploymentDetail(projectId, created.id), created);
+      void queryClient.invalidateQueries({
+        queryKey: ['projects', 'deployments', projectId],
+      });
+    },
+  });
+}
+
+export function useCancelProjectDeployment(projectId: string) {
+  const { authedRequest } = useAuth();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({
+      deploymentId,
+      input,
+    }: {
+      deploymentId: string;
+      input?: CancelProjectDeploymentInput;
+    }) =>
+      authedRequest<DeploymentDTO>(`/projects/${projectId}/deployments/${deploymentId}/cancel`, {
+        method: 'POST',
+        body: input ?? {},
+      }),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(projectQueryKeys.deploymentDetail(projectId, updated.id), updated);
+      void queryClient.invalidateQueries({
+        queryKey: ['projects', 'deployments', projectId],
+      });
     },
   });
 }

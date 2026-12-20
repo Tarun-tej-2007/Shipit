@@ -152,4 +152,31 @@ export interface GitHubRepositoryDiscoveryProvider {
     repositoryId: bigint,
     timeoutOptions?: GitHubCallTimeoutOptions,
   ): Promise<GitHubInstallationRepositoryLookupResult>;
+  inspectInstallationRepositoryWithToken?(
+    shipitUserId: string,
+    tokenResult: GitHubInstallationAccessToken,
+    repositoryId: bigint,
+    timeoutOptions?: GitHubCallTimeoutOptions,
+  ): Promise<GitHubInstallationRepositoryLookupResult>;
+}
+
+export interface ResolvedGitHubDeploymentSource {
+  readonly repository: GitHubRepositorySummary;
+  readonly gitRef: string;
+  readonly commitSha: string;
+  readonly commitMessage: string | null;
+}
+
+export interface ResolveDeploymentSourceParams {
+  readonly shipitUserId: string;
+  readonly installationId: bigint;
+  readonly repositoryId: bigint;
+  readonly requestedRef?: string | null;
+  readonly timeoutOptions?: GitHubCallTimeoutOptions;
+}
+
+export interface GitHubSourceResolutionProvider {
+  resolveDeploymentSource(
+    params: ResolveDeploymentSourceParams,
+  ): Promise<ResolvedGitHubDeploymentSource>;
 }

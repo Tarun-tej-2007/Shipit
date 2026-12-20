@@ -88,6 +88,7 @@ import {
   type SyncRetryExecutionOptions,
 } from './github.sync-reliability.js';
 import { GitHubInstallationTokenService } from './github.token.js';
+import { GitHubSourceResolutionService } from './github.source-resolution.js';
 import {
   type CreatedGitHubOAuthState,
   DEFAULT_OAUTH_STATE_TTL_SECONDS,
@@ -116,7 +117,10 @@ import type {
   GitHubRepositoryDiscoveryProvider,
   GitHubRepositorySummary,
   GitHubRequestOptions,
+  GitHubSourceResolutionProvider,
   GitHubUserTokenResult,
+  ResolvedGitHubDeploymentSource,
+  ResolveDeploymentSourceParams,
 } from './github.types.js';
 
 export interface GitHubIntegrationModule {
@@ -130,6 +134,7 @@ export interface GitHubIntegrationModule {
   readonly installationService: GitHubInstallationService;
   readonly installationTokenService: GitHubInstallationTokenProvider;
   readonly repositoryDiscoveryService: GitHubRepositoryDiscoveryProvider;
+  readonly sourceResolutionService: GitHubSourceResolutionProvider;
   readonly webhookRepository: GitHubWebhookRepository;
   readonly webhookService: GitHubWebhookService;
 }
@@ -145,6 +150,7 @@ export interface CreateGitHubIntegrationDeps {
   readonly installationTokenService?: GitHubInstallationTokenProvider;
   readonly discoveryOptions?: GitHubRepositoryDiscoveryOptions;
   readonly repositoryDiscoveryService?: GitHubRepositoryDiscoveryProvider;
+  readonly sourceResolutionService?: GitHubSourceResolutionProvider;
   readonly webhookRepository?: GitHubWebhookRepository;
   readonly syncRetryOptions?: SyncRetryExecutionOptions;
 }
@@ -187,6 +193,13 @@ export function createGitHubIntegration(
       installationTokenService,
       deps.discoveryOptions,
     );
+  const sourceResolutionService =
+    deps.sourceResolutionService ??
+    new GitHubSourceResolutionService(
+      apiClient,
+      installationTokenService,
+      repositoryDiscoveryService,
+    );
   const webhookRepository = deps.webhookRepository ?? gitHubWebhookRepository;
   const webhookService = new GitHubWebhookService(
     githubEnv.config,
@@ -206,6 +219,7 @@ export function createGitHubIntegration(
     installationService,
     installationTokenService,
     repositoryDiscoveryService,
+    sourceResolutionService,
     webhookRepository,
     webhookService,
   });
@@ -228,6 +242,7 @@ export {
   GitHubInstallationService,
   GitHubInstallationTokenService,
   GitHubRepositoryDiscoveryService,
+  GitHubSourceResolutionService,
   MAX_DISCOVERY_UPSTREAM_PAGES,
   DISCOVERY_UPSTREAM_PER_PAGE,
   parseGitHubNextPageFromLinkHeader,
@@ -301,6 +316,9 @@ export type {
   GitHubRepositoryDiscoveryProvider,
   GitHubRepositoryDiscoveryOptions,
   GitHubInstallationRepositoryLookupResult,
+  GitHubSourceResolutionProvider,
+  ResolvedGitHubDeploymentSource,
+  ResolveDeploymentSourceParams,
   GitHubOAuthStatePayload,
   CreatedGitHubOAuthState,
   GitHubOAuthStateStore,

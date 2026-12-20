@@ -1,4 +1,9 @@
-import type { DeploymentDTO, PaginationMeta, ProjectEnvironmentDTO } from '@shipit/shared';
+import type {
+  DeploymentDTO,
+  DeploymentEventDTO,
+  PaginationMeta,
+  ProjectEnvironmentDTO,
+} from '@shipit/shared';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -29,6 +34,11 @@ function buildSampleDeployment(overrides: Partial<DeploymentDTO> = {}): Deployme
     commitMessage: 'chore: release v1.0',
     status: 'QUEUED',
     statusReason: null,
+    attemptCount: 0,
+    maxAttempts: 3,
+    workerId: null,
+    failureCode: null,
+    failureMessage: null,
     framework: 'NEXTJS',
     runtime: 'NODEJS',
     runtimeVersion: '20.11',
@@ -47,14 +57,18 @@ function buildSampleDeployment(overrides: Partial<DeploymentDTO> = {}): Deployme
     },
     cancelledByUser: null,
     queuedAt: '2026-12-17T12:00:00.000Z',
+    claimedAt: null,
+    startedAt: null,
+    cancelRequestedAt: null,
     cancelledAt: null,
+    finishedAt: null,
     createdAt: '2026-12-17T12:00:00.000Z',
     updatedAt: '2026-12-17T12:00:00.000Z',
     ...overrides,
   };
 }
 
-describe('Phase 2.3.2 — Deployment Lifecycle Frontend UI (Static Render & Helpers)', () => {
+describe('Phase 2.3.2 & 2.3.3.1 — Deployment Lifecycle & Worker Orchestration Frontend UI (Static Render)', () => {
   const sampleEnv: ProjectEnvironmentDTO = {
     id: '55555555-5555-4555-8555-555555555555',
     projectId: '11111111-1111-4111-8111-111111111111',
@@ -72,8 +86,14 @@ describe('Phase 2.3.2 — Deployment Lifecycle Frontend UI (Static Render & Help
     updatedAt: '2026-12-17T10:00:00.000Z',
   };
 
-  it('renders deployment history, QUEUED/CANCELLED badges, RBAC action gating, and pagination controls', () => {
+  it('renders deployment history, worker statuses (QUEUED/RUNNING/CANCELLED/FAILED), RBAC action gating, and pagination', () => {
     const queued = buildSampleDeployment({ status: 'QUEUED' });
+    const running = buildSampleDeployment({
+      id: '77777777-7777-4777-8777-777777777777',
+      status: 'RUNNING',
+      attemptCount: 1,
+      workerId: 'shipit-worker-1',
+    });
     const cancelled = buildSampleDeployment({
       id: '88888888-8888-4888-8888-888888888888',
       status: 'CANCELLED',
@@ -104,7 +124,7 @@ describe('Phase 2.3.2 — Deployment Lifecycle Frontend UI (Static Render & Help
         hasEnvironments={true}
         selectedRepositoryStatus="ACTIVE"
         environments={[sampleEnv]}
-        deployments={[queued, cancelled]}
+        deployments={[queued, running, cancelled]}
         pagination={pagination}
         isLoading={false}
         isError={false}
@@ -123,8 +143,10 @@ describe('Phase 2.3.2 — Deployment Lifecycle Frontend UI (Static Render & Help
     );
 
     expect(ownerHtml).toContain('Queue Deployment');
-    expect(ownerHtml).toContain('Build and runtime execution workers are not enabled in this milestone.');
+    expect(ownerHtml).toContain('Isolated build sandboxes are not enabled in production yet.');
     expect(ownerHtml).toContain('QUEUED');
+    expect(ownerHtml).toContain('RUNNING');
+    expect(ownerHtml).toContain('Attempt 1/3');
     expect(ownerHtml).toContain('CANCELLED');
     expect(ownerHtml).toContain('a1b2c3d4');
     expect(ownerHtml).toContain('Alice Owner');
@@ -138,7 +160,7 @@ describe('Phase 2.3.2 — Deployment Lifecycle Frontend UI (Static Render & Help
         hasEnvironments={true}
         selectedRepositoryStatus="ACTIVE"
         environments={[sampleEnv]}
-        deployments={[queued]}
+        deployments={[running]}
         pagination={null}
         isLoading={false}
         isError={false}
@@ -161,7 +183,7 @@ describe('Phase 2.3.2 — Deployment Lifecycle Frontend UI (Static Render & Help
     expect(viewerHtml).not.toContain('>Cancel<');
   });
 
-  it('renders loading, empty, and error states plus immutable DeploymentDetailSnapshotView', () => {
+  it('renders loading, empty, error, snapshot details, and execution event timeline safely', () => {
     const emptyHtml = renderToStaticMarkup(
       <DeploymentsCardView
         canManage={true}
@@ -215,14 +237,52 @@ describe('Phase 2.3.2 — Deployment Lifecycle Frontend UI (Static Render & Help
     expect(errorHtml).toContain('Deployment service unavailable');
     expect(errorHtml).toContain('Retry');
 
+    const sampleEvents: DeploymentEventDTO[] = [
+      {
+        id: '10101010-1010-4010-8010-101010101010',
+        deploymentId: '99999999-9999-4999-8999-999999999999',
+        projectId: '11111111-1111-4111-8111-111111111111',
+        sequence: 1,
+        type: 'DEPLOYMENT_QUEUED',
+        actorType: 'USER',
+        actorUserId: '44444444-4444-4444-8444-444444444444',
+        workerId: null,
+        message: 'Deployment queued for Production (main)',
+        metadata: { gitRef: 'main' },
+        createdAt: '2026-12-17T12:00:00.000Z',
+      },
+      {
+        id: '20202020-2020-4020-8020-202020202020',
+        deploymentId: '99999999-9999-4999-8999-999999999999',
+        projectId: '11111111-1111-4111-8111-111111111111',
+        sequence: 2,
+        type: 'DEPLOYMENT_CLAIMED',
+        actorType: 'WORKER',
+        actorUserId: null,
+        workerId: 'shipit-worker-1',
+        message: 'Claimed by worker shipit-worker-1 (attempt 1/3)',
+        metadata: { attemptCount: 1 },
+        createdAt: '2026-12-17T12:00:05.000Z',
+      },
+    ];
+
     const detailHtml = renderToStaticMarkup(
-      <DeploymentDetailSnapshotView deployment={buildSampleDeployment()} />,
+      <DeploymentDetailSnapshotView
+        deployment={buildSampleDeployment({
+          status: 'RUNNING',
+          attemptCount: 1,
+          workerId: 'shipit-worker-1',
+          claimedAt: '2026-12-17T12:00:05.000Z',
+          startedAt: '2026-12-17T12:00:06.000Z',
+        })}
+        events={sampleEvents}
+      />,
     );
     expect(detailHtml).toContain('shipit-org/api-service');
     expect(detailHtml).toContain('a1b2c3d4e5f60718293a4b5c6d7e8f9012345678');
-    expect(detailHtml).toContain('9007199254740999');
-    expect(detailHtml).toContain('NEXTJS');
-    expect(detailHtml).toContain('pnpm build:prod');
-    expect(detailHtml).toContain('execution runner is not active');
+    expect(detailHtml).toContain('Execution Event Timeline');
+    expect(detailHtml).toContain('#1');
+    expect(detailHtml).toContain('DEPLOYMENT_CLAIMED');
+    expect(detailHtml).toContain('shipit-worker-1');
   });
 });

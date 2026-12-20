@@ -3,6 +3,7 @@ import {
   createProjectDeploymentSchema,
   DEPLOYMENT_STATUSES,
   type DeploymentDTO,
+  type DeploymentEventDTO,
   type DeploymentStatus,
   type PaginationMeta,
   type ProjectDetailDTO,
@@ -23,9 +24,11 @@ import {
 } from 'lucide-react';
 import { type FormEvent, useEffect, useState } from 'react';
 import {
+  isNonTerminalDeploymentStatus,
   useCancelProjectDeployment,
   useCreateProjectDeployment,
   useProjectDeploymentDetail,
+  useProjectDeploymentEvents,
   useProjectDeployments,
   useProjectEnvironments,
   useProjectGitHubRepository,
@@ -49,15 +52,29 @@ export function formatShortSha(sha: string): string {
 }
 
 function getDeploymentStatusBadge(status: DeploymentStatus): {
-  tone: 'info' | 'neutral';
+  tone: 'info' | 'neutral' | 'success' | 'warning' | 'danger';
   label: string;
 } {
   switch (status) {
     case 'QUEUED':
-      return { tone: 'info', label: 'QUEUED' };
+      return { tone: 'neutral', label: 'QUEUED' };
+    case 'CLAIMED':
+      return { tone: 'info', label: 'CLAIMED' };
+    case 'RUNNING':
+      return { tone: 'info', label: 'RUNNING' };
+    case 'CANCELLING':
+      return { tone: 'warning', label: 'CANCELLING' };
+    case 'SUCCEEDED':
+      return { tone: 'success', label: 'SUCCEEDED' };
+    case 'FAILED':
+      return { tone: 'danger', label: 'FAILED' };
     case 'CANCELLED':
       return { tone: 'neutral', label: 'CANCELLED' };
   }
+}
+
+function isCancellableStatus(status: DeploymentStatus): boolean {
+  return status === 'QUEUED' || status === 'CLAIMED' || status === 'RUNNING';
 }
 
 export function ProjectDeploymentsPanel({ project }: ProjectDeploymentsPanelProps) {
@@ -85,6 +102,12 @@ export function ProjectDeploymentsPanel({ project }: ProjectDeploymentsPanelProp
     status: statusFilter || undefined,
   });
   const detailQuery = useProjectDeploymentDetail(project.id, detailDeploymentId);
+  const eventsQuery = useProjectDeploymentEvents(
+    project.id,
+    detailDeploymentId,
+    { page: 1, limit: 50 },
+    isNonTerminalDeploymentStatus(detailQuery.data?.status),
+  );
 
   const createMutation = useCreateProjectDeployment(project.id);
   const cancelMutation = useCancelProjectDeployment(project.id);
@@ -119,7 +142,10 @@ export function ProjectDeploymentsPanel({ project }: ProjectDeploymentsPanelProp
           setCancelReason('');
           setFeedback({
             kind: 'success',
-            message: `Deployment ${formatShortSha(updated.commitSha)} (${updated.environmentName}) cancelled.`,
+            message:
+              updated.status === 'CANCELLING'
+                ? `Cancellation requested for ${formatShortSha(updated.commitSha)} (${updated.environmentName}).`
+                : `Deployment ${formatShortSha(updated.commitSha)} (${updated.environmentName}) cancelled.`,
           });
         },
         onError: (err) => {
@@ -127,7 +153,7 @@ export function ProjectDeploymentsPanel({ project }: ProjectDeploymentsPanelProp
           setFeedback({
             kind: 'error',
             message:
-              err instanceof ApiClientError ? err.message : 'Failed to cancel queued deployment.',
+              err instanceof ApiClientError ? err.message : 'Failed to cancel deployment.',
           });
         },
       },
@@ -215,7 +241,18 @@ export function ProjectDeploymentsPanel({ project }: ProjectDeploymentsPanelProp
             </Button>
           </div>
         ) : (
-          <DeploymentDetailSnapshotView deployment={detailQuery.data} />
+          <DeploymentDetailSnapshotView
+            deployment={detailQuery.data}
+            events={eventsQuery.data?.items ?? []}
+            eventsLoading={eventsQuery.isLoading}
+            eventsError={
+              eventsQuery.isError
+                ? eventsQuery.error instanceof ApiClientError
+                  ? eventsQuery.error.message
+                  : 'Unable to load execution event history.'
+                : null
+            }
+          />
         )}
       </Modal>
 
@@ -223,8 +260,12 @@ export function ProjectDeploymentsPanel({ project }: ProjectDeploymentsPanelProp
       <Modal
         open={Boolean(cancellingDeployment)}
         onClose={() => setCancellingDeployment(null)}
-        title="Cancel Queued Deployment"
-        description="Cancels this queued deployment record without deleting its historical snapshot."
+        title="Cancel Deployment"
+        description={
+          cancellingDeployment?.status === 'QUEUED'
+            ? 'Cancels this queued deployment without deleting its immutable snapshot.'
+            : 'Requests cooperative cancellation for this active deployment and records the stop once acknowledged.'
+        }
       >
         <div className="space-y-4">
           <p className="text-xs text-zinc-300">
@@ -338,9 +379,9 @@ export function DeploymentsCardView({
       <div className="mb-4 flex items-start gap-2 rounded-md border border-sky-500/25 bg-sky-500/10 px-3.5 py-2.5 text-xs text-sky-200">
         <Info className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
         <span>
-          Deployments capture an immutable GitHub commit and build configuration snapshot in{' '}
-          <span className="font-mono font-semibold">QUEUED</span> state. Build and runtime
-          execution workers are not enabled in this milestone.
+          Deployments capture an immutable GitHub commit, configuration, and encrypted environment
+          snapshot backed by durable PostgreSQL worker orchestration. Isolated build sandboxes are
+          not enabled in production yet.
         </span>
       </div>
 
@@ -472,6 +513,11 @@ export function DeploymentsCardView({
                       </td>
                       <td className="px-3.5 py-2.5">
                         <Badge tone={statusBadge.tone}>{statusBadge.label}</Badge>
+                        {deployment.attemptCount > 0 ? (
+                          <div className="mt-1 font-mono text-[10px] text-zinc-500">
+                            Attempt {deployment.attemptCount}/{deployment.maxAttempts}
+                          </div>
+                        ) : null}
                       </td>
                       <td className="px-3.5 py-2.5">
                         <div className="flex items-center gap-1.5 font-mono text-zinc-200">
@@ -504,7 +550,7 @@ export function DeploymentsCardView({
                           >
                             Details
                           </Button>
-                          {canManage && deployment.status === 'QUEUED' ? (
+                          {canManage && isCancellableStatus(deployment.status) ? (
                             <Button
                               variant="ghost"
                               size="sm"
@@ -684,7 +730,19 @@ function CreateDeploymentModal({
   );
 }
 
-export function DeploymentDetailSnapshotView({ deployment }: { deployment: DeploymentDTO }) {
+export interface DeploymentDetailSnapshotViewProps {
+  deployment: DeploymentDTO;
+  events?: DeploymentEventDTO[];
+  eventsLoading?: boolean;
+  eventsError?: string | null;
+}
+
+export function DeploymentDetailSnapshotView({
+  deployment,
+  events = [],
+  eventsLoading = false,
+  eventsError = null,
+}: DeploymentDetailSnapshotViewProps) {
   const statusBadge = getDeploymentStatusBadge(deployment.status);
   const overrideEntries = Object.entries(deployment.environmentConfigOverrides);
   const metadataEntries = Object.entries(deployment.buildMetadata);
@@ -697,13 +755,47 @@ export function DeploymentDetailSnapshotView({ deployment }: { deployment: Deplo
           <Badge tone={statusBadge.tone}>{statusBadge.label}</Badge>
           <span className="font-semibold text-zinc-100">{deployment.environmentName}</span>
           <Badge tone="neutral">{deployment.environmentType}</Badge>
+          <span className="font-mono text-[11px] text-zinc-400">
+            Attempt {deployment.attemptCount}/{deployment.maxAttempts}
+          </span>
         </div>
         <span className="font-mono text-[11px] text-zinc-400">{deployment.id}</span>
       </div>
 
       {deployment.status === 'QUEUED' ? (
         <div className="rounded-md border border-sky-500/25 bg-sky-500/10 px-3 py-2 text-sky-200">
-          Queued — execution runner is not active in this phase; immutable snapshots are locked.
+          Queued — waiting for an available worker claim; immutable snapshots are locked.
+        </div>
+      ) : deployment.status === 'CLAIMED' || deployment.status === 'RUNNING' ? (
+        <div className="rounded-md border border-sky-500/25 bg-sky-500/10 px-3 py-2 text-sky-200">
+          {deployment.status === 'CLAIMED' ? 'Claimed' : 'Running'} on worker{' '}
+          <span className="font-mono font-semibold">{deployment.workerId ?? 'worker'}</span> (attempt{' '}
+          {deployment.attemptCount}/{deployment.maxAttempts}).
+        </div>
+      ) : deployment.status === 'CANCELLING' ? (
+        <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-amber-200">
+          Cancellation requested — awaiting cooperative stop confirmation from active worker{' '}
+          <span className="font-mono">{deployment.workerId ?? ''}</span>.
+        </div>
+      ) : deployment.status === 'SUCCEEDED' ? (
+        <div className="flex items-start gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-emerald-200">
+          <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
+          <span>
+            Finished cleanly at{' '}
+            {deployment.finishedAt ? new Date(deployment.finishedAt).toLocaleString() : 'N/A'}.
+          </span>
+        </div>
+      ) : deployment.status === 'FAILED' ? (
+        <div className="flex items-start gap-2 rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-rose-200">
+          <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
+          <div>
+            <div className="font-mono font-semibold">
+              {deployment.failureCode ?? 'DEPLOYMENT_FAILED'}
+            </div>
+            <div className="mt-0.5 text-rose-200/90">
+              {deployment.failureMessage ?? 'Deployment failed.'}
+            </div>
+          </div>
         </div>
       ) : (
         <div className="flex items-start gap-2 rounded-md border border-border-default bg-surface-elevated/70 px-3 py-2 text-zinc-300">
@@ -823,6 +915,47 @@ export function DeploymentDetailSnapshotView({ deployment }: { deployment: Deplo
             </div>
           ) : null}
         </dl>
+      </div>
+
+      {/* Execution Event History */}
+      <div className="space-y-2">
+        <h4 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+          Execution Event Timeline
+        </h4>
+        {eventsLoading ? (
+          <div className="h-16 animate-pulse rounded-md bg-surface-elevated" />
+        ) : eventsError ? (
+          <div className="rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-rose-200">
+            {eventsError}
+          </div>
+        ) : events.length === 0 ? (
+          <div className="rounded-md border border-border-default bg-canvas/40 px-3 py-3 text-zinc-400">
+            No lifecycle events recorded yet.
+          </div>
+        ) : (
+          <ol className="space-y-1.5 rounded-md border border-border-default bg-canvas/50 p-3">
+            {events.map((event) => (
+              <li
+                key={event.id}
+                className="flex flex-col justify-between gap-1 border-b border-border-subtle pb-1.5 last:border-b-0 last:pb-0 sm:flex-row sm:items-center"
+              >
+                <div className="flex items-start gap-2">
+                  <span className="font-mono text-[11px] text-zinc-500">#{event.sequence}</span>
+                  <div>
+                    <div className="font-mono text-[11px] text-zinc-200">
+                      {event.type}
+                      {event.workerId ? ` · ${event.workerId}` : ''}
+                    </div>
+                    <div className="text-zinc-400">{event.message}</div>
+                  </div>
+                </div>
+                <span className="shrink-0 font-mono text-[11px] text-zinc-500">
+                  {new Date(event.createdAt).toLocaleString()}
+                </span>
+              </li>
+            ))}
+          </ol>
+        )}
       </div>
     </div>
   );

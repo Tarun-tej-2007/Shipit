@@ -7,10 +7,13 @@ import type {
   CreateProjectEnvironmentInput,
   CreateProjectInput,
   DeploymentDTO,
+  DeploymentStatus,
   EnvironmentVariableDTO,
+  ListDeploymentEventsQuery,
   ListProjectDeploymentsQuery,
   ListProjectsQuery,
   MessageResponse,
+  PaginatedDeploymentEventsResponse,
   PaginatedDeploymentsResponse,
   PaginatedProjectsResponse,
   ProjectDeploymentConfigConnectionDTO,
@@ -43,7 +46,23 @@ export const projectQueryKeys = {
     ['projects', 'deployments', projectId, params] as const,
   deploymentDetail: (projectId: string, deploymentId: string) =>
     ['projects', 'deployments', projectId, 'detail', deploymentId] as const,
+  deploymentEvents: (
+    projectId: string,
+    deploymentId: string,
+    params: Partial<ListDeploymentEventsQuery> = {},
+  ) => ['projects', 'deployments', projectId, 'events', deploymentId, params] as const,
 };
+
+const ACTIVE_DEPLOYMENT_STATUSES = new Set<DeploymentStatus>([
+  'QUEUED',
+  'CLAIMED',
+  'RUNNING',
+  'CANCELLING',
+]);
+
+export function isNonTerminalDeploymentStatus(status: DeploymentStatus | undefined): boolean {
+  return status !== undefined && ACTIVE_DEPLOYMENT_STATUSES.has(status);
+}
 
 export function useProjectsList(params: ListProjectsQuery) {
   const { authedRequest, user } = useAuth();
@@ -460,6 +479,12 @@ export function useProjectDeployments(
       );
     },
     enabled: Boolean(projectId),
+    refetchInterval: (query) => {
+      const hasActive = query.state.data?.items.some((d) =>
+        isNonTerminalDeploymentStatus(d.status),
+      );
+      return hasActive ? 3000 : false;
+    },
   });
 }
 
@@ -471,6 +496,32 @@ export function useProjectDeploymentDetail(projectId: string, deploymentId: stri
     queryFn: () =>
       authedRequest<DeploymentDTO>(`/projects/${projectId}/deployments/${deploymentId}`),
     enabled: Boolean(projectId) && Boolean(deploymentId),
+    refetchInterval: (query) =>
+      isNonTerminalDeploymentStatus(query.state.data?.status) ? 3000 : false,
+  });
+}
+
+export function useProjectDeploymentEvents(
+  projectId: string,
+  deploymentId: string | null,
+  params: Partial<ListDeploymentEventsQuery> = {},
+  isDeploymentActive = false,
+) {
+  const { authedRequest } = useAuth();
+  const page = params.page ?? 1;
+  const limit = params.limit ?? 50;
+
+  return useQuery({
+    queryKey: projectQueryKeys.deploymentEvents(projectId, deploymentId ?? 'none', {
+      page,
+      limit,
+    }),
+    queryFn: () =>
+      authedRequest<PaginatedDeploymentEventsResponse>(
+        `/projects/${projectId}/deployments/${deploymentId}/events?page=${page}&limit=${limit}`,
+      ),
+    enabled: Boolean(projectId) && Boolean(deploymentId),
+    refetchInterval: isDeploymentActive ? 3000 : false,
   });
 }
 

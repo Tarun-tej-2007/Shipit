@@ -4,7 +4,9 @@ import {
   type CreateProjectDeploymentInput,
   type DeploymentDTO,
   deploymentIdempotencyKeySchema,
+  type ListDeploymentEventsQuery,
   type ListProjectDeploymentsQuery,
+  type PaginatedDeploymentEventsResponse,
   type PaginatedDeploymentsResponse,
 } from '@shipit/shared';
 import type { Request, Response } from 'express';
@@ -111,6 +113,19 @@ export function createDeploymentController(
       const deployment = await service.getDeployment(projectId, deploymentId);
       const payload: ApiSuccessResponse<DeploymentDTO> = {
         data: deployment,
+        requestId: req.requestId,
+      };
+      res.status(200).json(payload);
+    },
+
+    listDeploymentEvents: async (req: Request, res: Response): Promise<void> => {
+      const projectId = getProjectId(req);
+      const deploymentId = req.params.deploymentId as string;
+      const query = req.query as unknown as ListDeploymentEventsQuery;
+
+      const events = await service.listDeploymentEvents(projectId, deploymentId, query);
+      const payload: ApiSuccessResponse<PaginatedDeploymentEventsResponse> = {
+        data: events,
         requestId: req.requestId,
       };
       res.status(200).json(payload);

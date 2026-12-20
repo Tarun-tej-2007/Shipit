@@ -2,6 +2,9 @@ import crypto from 'node:crypto';
 import {
   type Deployment,
   type DeploymentEnvironmentVariable,
+  type DeploymentEvent,
+  type DeploymentEventActorType,
+  type DeploymentEventType,
   type DeploymentFramework,
   type DeploymentPackageManager,
   type DeploymentRuntime,
@@ -11,6 +14,7 @@ import {
   type ProjectEnvironmentType,
   type ProjectGitHubRepositorySyncStatus,
 } from '@prisma/client';
+import { redactGitHubSecrets } from '../integrations/github/github.errors.js';
 import { ConflictError, NotFoundError } from '../utils/errors.js';
 import {
   secretEncryptionService,
@@ -22,7 +26,12 @@ import { lockActiveProjectAndAssertPermission } from './projectGitHubInstallatio
 export const ALLOWED_DEPLOYMENT_TRANSITIONS: Readonly<
   Record<DeploymentStatus, readonly DeploymentStatus[]>
 > = Object.freeze({
-  QUEUED: Object.freeze(['CANCELLED'] as const),
+  QUEUED: Object.freeze(['CLAIMED', 'CANCELLED'] as const),
+  CLAIMED: Object.freeze(['RUNNING', 'QUEUED', 'CANCELLING', 'FAILED', 'CANCELLED'] as const),
+  RUNNING: Object.freeze(['SUCCEEDED', 'FAILED', 'QUEUED', 'CANCELLING', 'CANCELLED'] as const),
+  CANCELLING: Object.freeze(['CANCELLED'] as const),
+  SUCCEEDED: Object.freeze([] as const),
+  FAILED: Object.freeze([] as const),
   CANCELLED: Object.freeze([] as const),
 });
 
@@ -139,6 +148,97 @@ export interface PaginatedDeploymentRecords {
   readonly total: number;
 }
 
+export interface ListDeploymentEventsParams {
+  readonly projectId: string;
+  readonly deploymentId: string;
+  readonly page: number;
+  readonly limit: number;
+}
+
+export interface PaginatedDeploymentEventRecords {
+  readonly items: DeploymentEvent[];
+  readonly total: number;
+}
+
+export interface AppendDeploymentEventParams {
+  readonly projectId: string;
+  readonly deploymentId: string;
+  readonly type: DeploymentEventType;
+  readonly actorType: DeploymentEventActorType;
+  readonly actorUserId?: string | null;
+  readonly workerId?: string | null;
+  readonly dedupeKey?: string | null;
+  readonly message: string;
+  readonly metadata?: Record<string, string | number | boolean | null>;
+}
+
+const RESERVED_METADATA_KEY_PATTERN =
+  /(?:token|secret|password|key|value|env|authorization|cookie)/i;
+
+function sanitizeEventMetadata(
+  raw?: Record<string, string | number | boolean | null>,
+): Record<string, string | number | boolean | null> {
+  if (!raw) {
+    return {};
+  }
+  const clean: Record<string, string | number | boolean | null> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (RESERVED_METADATA_KEY_PATTERN.test(k)) {
+      continue;
+    }
+    if (typeof v === 'string') {
+      clean[k] = redactGitHubSecrets(v).slice(0, 240);
+    } else if (typeof v === 'number' || typeof v === 'boolean' || v === null) {
+      clean[k] = v;
+    }
+  }
+  return clean;
+}
+
+/**
+ * Appends an ordered, deduplicated execution event while caller holds the row lock on `deployments`.
+ */
+export async function appendDeploymentEventInTx(
+  tx: Prisma.TransactionClient,
+  params: AppendDeploymentEventParams,
+): Promise<DeploymentEvent> {
+  if (params.dedupeKey) {
+    const existing = await tx.deploymentEvent.findUnique({
+      where: {
+        deploymentId_dedupeKey: {
+          deploymentId: params.deploymentId,
+          dedupeKey: params.dedupeKey,
+        },
+      },
+    });
+    if (existing) {
+      return existing;
+    }
+  }
+
+  const seqRows = await tx.$queryRaw<Array<{ next_seq: number }>>`
+    SELECT COALESCE(MAX(sequence), 0)::int + 1 AS next_seq
+    FROM deployment_events
+    WHERE deployment_id = ${params.deploymentId}::uuid
+  `;
+  const nextSeq = seqRows[0]?.next_seq ?? 1;
+
+  return tx.deploymentEvent.create({
+    data: {
+      projectId: params.projectId,
+      deploymentId: params.deploymentId,
+      sequence: nextSeq,
+      dedupeKey: params.dedupeKey ?? null,
+      type: params.type,
+      actorType: params.actorType,
+      actorUserId: params.actorUserId ?? null,
+      workerId: params.workerId ?? null,
+      message: redactGitHubSecrets(params.message).slice(0, 300),
+      metadata: sanitizeEventMetadata(params.metadata),
+    },
+  });
+}
+
 export interface DeploymentRepository {
   findCreationContext(
     projectId: string,
@@ -156,6 +256,9 @@ export interface DeploymentRepository {
     projectId: string,
     deploymentId: string,
   ): Promise<DeploymentEnvironmentVariable[]>;
+  listEventsByDeploymentId(
+    params: ListDeploymentEventsParams,
+  ): Promise<PaginatedDeploymentEventRecords>;
   cancelDeploymentSafely(params: CancelDeploymentSafelyParams): Promise<CancelDeploymentResult>;
 }
 
@@ -192,6 +295,7 @@ interface LockedSelectedRepoRow {
 interface LockedDeploymentRow {
   id: string;
   status: DeploymentStatus;
+  has_live_active_lease: boolean;
 }
 
 interface LockedEnvironmentVariableRow {
@@ -538,6 +642,21 @@ export const deploymentRepository: DeploymentRepository = {
           });
         }
 
+        await appendDeploymentEventInTx(tx, {
+          projectId: params.projectId,
+          deploymentId,
+          type: 'DEPLOYMENT_QUEUED',
+          actorType: 'USER',
+          actorUserId: params.actorUserId,
+          dedupeKey: 'queued',
+          message: `Deployment queued for ${lockedEnv.name} (${params.source.gitRef})`,
+          metadata: {
+            environmentSlug: lockedEnv.slug,
+            gitRef: params.source.gitRef,
+            commitSha: params.source.commitSha,
+          },
+        });
+
         return { deployment: created, replayed: false };
       });
     } catch (error) {
@@ -613,6 +732,28 @@ export const deploymentRepository: DeploymentRepository = {
     });
   },
 
+  async listEventsByDeploymentId(
+    params: ListDeploymentEventsParams,
+  ): Promise<PaginatedDeploymentEventRecords> {
+    const where: Prisma.DeploymentEventWhereInput = {
+      deploymentId: params.deploymentId,
+      projectId: params.projectId,
+    };
+
+    const skip = (params.page - 1) * params.limit;
+    const [total, items] = await Promise.all([
+      prisma.deploymentEvent.count({ where }),
+      prisma.deploymentEvent.findMany({
+        where,
+        orderBy: [{ sequence: 'asc' }, { id: 'asc' }],
+        skip,
+        take: params.limit,
+      }),
+    ]);
+
+    return { items, total };
+  },
+
   async cancelDeploymentSafely(params: CancelDeploymentSafelyParams): Promise<CancelDeploymentResult> {
     return prisma.$transaction(async (tx) => {
       await lockActiveProjectAndAssertPermission(
@@ -623,7 +764,16 @@ export const deploymentRepository: DeploymentRepository = {
       );
 
       const lockedRows = await tx.$queryRaw<LockedDeploymentRow[]>`
-        SELECT id, status
+        SELECT
+          id,
+          status,
+          (
+            status IN ('CLAIMED', 'RUNNING')
+            AND (
+              lease_expires_at IS NULL
+              OR lease_expires_at > (clock_timestamp() AT TIME ZONE 'UTC')::timestamp(3)
+            )
+          ) AS has_live_active_lease
         FROM deployments
         WHERE id = ${params.deploymentId}::uuid
           AND project_id = ${params.projectId}::uuid
@@ -643,16 +793,79 @@ export const deploymentRepository: DeploymentRepository = {
         return { deployment: current, alreadyCancelled: true };
       }
 
+      if (locked.status === 'CANCELLING') {
+        const current = await tx.deployment.findUniqueOrThrow({
+          where: { id: locked.id },
+          include: ACTOR_INCLUDE,
+        });
+        return { deployment: current, alreadyCancelled: false };
+      }
+
+      if (locked.has_live_active_lease) {
+        assertDeploymentTransition(locked.status, 'CANCELLING');
+
+        await tx.$executeRaw`
+          UPDATE deployments
+          SET
+            status = 'CANCELLING'::"DeploymentStatus",
+            cancel_requested_at = (clock_timestamp() AT TIME ZONE 'UTC')::timestamp(3),
+            cancelled_by_user_id = ${params.actorUserId}::uuid,
+            status_reason = ${params.reason ?? null},
+            updated_at = (clock_timestamp() AT TIME ZONE 'UTC')::timestamp(3)
+          WHERE id = ${locked.id}::uuid
+        `;
+
+        await appendDeploymentEventInTx(tx, {
+          projectId: params.projectId,
+          deploymentId: locked.id,
+          type: 'DEPLOYMENT_CANCELLATION_REQUESTED',
+          actorType: 'USER',
+          actorUserId: params.actorUserId,
+          dedupeKey: 'cancel-requested',
+          message: params.reason
+            ? `Cancellation requested by user: ${params.reason}`
+            : 'Cancellation requested for in-flight deployment',
+        });
+
+        const updated = await tx.deployment.findUniqueOrThrow({
+          where: { id: locked.id },
+          include: ACTOR_INCLUDE,
+        });
+
+        return { deployment: updated, alreadyCancelled: false };
+      }
+
       assertDeploymentTransition(locked.status, 'CANCELLED');
 
-      const updated = await tx.deployment.update({
+      await tx.$executeRaw`
+        UPDATE deployments
+        SET
+          status = 'CANCELLED'::"DeploymentStatus",
+          cancelled_by_user_id = ${params.actorUserId}::uuid,
+          cancelled_at = COALESCE(cancelled_at, (clock_timestamp() AT TIME ZONE 'UTC')::timestamp(3)),
+          finished_at = (clock_timestamp() AT TIME ZONE 'UTC')::timestamp(3),
+          status_reason = ${params.reason ?? null},
+          worker_id = NULL,
+          lease_token = NULL,
+          lease_expires_at = NULL,
+          updated_at = (clock_timestamp() AT TIME ZONE 'UTC')::timestamp(3)
+        WHERE id = ${locked.id}::uuid
+      `;
+
+      await appendDeploymentEventInTx(tx, {
+        projectId: params.projectId,
+        deploymentId: locked.id,
+        type: 'DEPLOYMENT_CANCELLED',
+        actorType: 'USER',
+        actorUserId: params.actorUserId,
+        dedupeKey: 'cancelled',
+        message: params.reason
+          ? `Deployment cancelled: ${params.reason}`
+          : 'Deployment cancelled by user',
+      });
+
+      const updated = await tx.deployment.findUniqueOrThrow({
         where: { id: locked.id },
-        data: {
-          status: 'CANCELLED',
-          cancelledByUserId: params.actorUserId,
-          cancelledAt: new Date(),
-          statusReason: params.reason ?? null,
-        },
         include: ACTOR_INCLUDE,
       });
 

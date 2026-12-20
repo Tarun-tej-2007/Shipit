@@ -4,6 +4,8 @@ import type {
   DeploymentPackageManager,
   DeploymentRuntime,
   DeploymentStatus,
+  DeploymentEventType,
+  DeploymentEventActorType,
   EnvironmentDeploymentOverrides,
   ProjectEnvironmentType,
 } from '../schemas/deployment.schema.js';
@@ -372,6 +374,11 @@ export interface DeploymentDTO {
   commitMessage: string | null;
   status: DeploymentStatus;
   statusReason: string | null;
+  attemptCount: number;
+  maxAttempts: number;
+  workerId: string | null;
+  failureCode: string | null;
+  failureMessage: string | null;
   framework: DeploymentFramework;
   runtime: DeploymentRuntime;
   runtimeVersion: string | null;
@@ -386,12 +393,35 @@ export interface DeploymentDTO {
   createdByUser: DeploymentActorUserDTO;
   cancelledByUser: DeploymentActorUserDTO | null;
   queuedAt: string;
+  claimedAt: string | null;
+  startedAt: string | null;
+  cancelRequestedAt: string | null;
   cancelledAt: string | null;
+  finishedAt: string | null;
   createdAt: string;
   updatedAt: string;
 }
 
+export interface DeploymentEventDTO {
+  id: string;
+  deploymentId: string;
+  projectId: string;
+  sequence: number;
+  type: DeploymentEventType;
+  actorType: DeploymentEventActorType;
+  actorUserId: string | null;
+  workerId: string | null;
+  message: string;
+  metadata: Record<string, string | number | boolean | null>;
+  createdAt: string;
+}
+
 export interface PaginatedDeploymentsResponse {
   items: DeploymentDTO[];
+  pagination: PaginationMeta;
+}
+
+export interface PaginatedDeploymentEventsResponse {
+  items: DeploymentEventDTO[];
   pagination: PaginationMeta;
 }

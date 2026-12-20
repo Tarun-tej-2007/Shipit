@@ -6,6 +6,7 @@ import {
   createProjectEnvironmentSchema,
   createProjectSchema,
   linkProjectGitHubInstallationSchema,
+  listDeploymentEventsQuerySchema,
   listProjectDeploymentsQuerySchema,
   listProjectsQuerySchema,
   projectDeploymentParamsSchema,
@@ -333,6 +334,16 @@ export function createProjectRouter(options: CreateProjectRouterOptions = {}): R
     validateRequest({ params: projectDeploymentParamsSchema }),
     requireProjectPermission('deployment:read', { hideAccessDeniedAsNotFound: true }),
     asyncHandler(deployments.getDeployment),
+  );
+
+  router.get(
+    '/:projectId/deployments/:deploymentId/events',
+    validateRequest({
+      params: projectDeploymentParamsSchema,
+      query: listDeploymentEventsQuerySchema,
+    }),
+    requireProjectPermission('deployment:read', { hideAccessDeniedAsNotFound: true }),
+    asyncHandler(deployments.listDeploymentEvents),
   );
 
   router.post(

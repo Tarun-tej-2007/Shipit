@@ -388,9 +388,35 @@ export const environmentVariableDtoSchema = z.object({
   updatedAt: z.string().datetime(),
 });
 
-export const DEPLOYMENT_STATUSES = ['QUEUED', 'CANCELLED'] as const;
+export const DEPLOYMENT_STATUSES = [
+  'QUEUED',
+  'CLAIMED',
+  'RUNNING',
+  'CANCELLING',
+  'SUCCEEDED',
+  'FAILED',
+  'CANCELLED',
+] as const;
 
 export const deploymentStatusSchema = z.enum(DEPLOYMENT_STATUSES);
+
+export const DEPLOYMENT_EVENT_TYPES = [
+  'DEPLOYMENT_QUEUED',
+  'DEPLOYMENT_CLAIMED',
+  'DEPLOYMENT_STARTED',
+  'DEPLOYMENT_LEASE_EXPIRED',
+  'DEPLOYMENT_RETRY_SCHEDULED',
+  'DEPLOYMENT_CANCELLATION_REQUESTED',
+  'DEPLOYMENT_CANCELLED',
+  'DEPLOYMENT_SUCCEEDED',
+  'DEPLOYMENT_FAILED',
+] as const;
+
+export const deploymentEventTypeSchema = z.enum(DEPLOYMENT_EVENT_TYPES);
+
+export const DEPLOYMENT_EVENT_ACTOR_TYPES = ['USER', 'WORKER', 'SYSTEM'] as const;
+
+export const deploymentEventActorTypeSchema = z.enum(DEPLOYMENT_EVENT_ACTOR_TYPES);
 
 const SAFE_GIT_REF_PATTERN = /^[A-Za-z0-9._/-]{1,200}$/;
 
@@ -487,10 +513,34 @@ export const listProjectDeploymentsQuerySchema = z.object({
   ),
 });
 
+export const listDeploymentEventsQuerySchema = z.object({
+  page: z.coerce.number().int().min(1, 'Page must be at least 1').default(1),
+  limit: z.coerce
+    .number()
+    .int()
+    .min(1, 'Limit must be at least 1')
+    .max(100, 'Limit must not exceed 100')
+    .default(50),
+});
+
 export const deploymentActorUserDtoSchema = z.object({
   id: z.string().uuid(),
   name: z.string(),
   email: z.string().email(),
+});
+
+export const deploymentEventDtoSchema = z.object({
+  id: z.string().uuid(),
+  deploymentId: z.string().uuid(),
+  projectId: z.string().uuid(),
+  sequence: z.number().int().positive(),
+  type: deploymentEventTypeSchema,
+  actorType: deploymentEventActorTypeSchema,
+  actorUserId: z.string().uuid().nullable(),
+  workerId: z.string().nullable(),
+  message: z.string(),
+  metadata: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])),
+  createdAt: z.string().datetime(),
 });
 
 export const deploymentDtoSchema = z.object({
@@ -514,6 +564,11 @@ export const deploymentDtoSchema = z.object({
   commitMessage: z.string().nullable(),
   status: deploymentStatusSchema,
   statusReason: z.string().nullable(),
+  attemptCount: z.number().int().nonnegative(),
+  maxAttempts: z.number().int().positive(),
+  workerId: z.string().nullable(),
+  failureCode: z.string().nullable(),
+  failureMessage: z.string().nullable(),
   framework: deploymentFrameworkSchema,
   runtime: deploymentRuntimeSchema,
   runtimeVersion: z.string().nullable(),
@@ -528,16 +583,23 @@ export const deploymentDtoSchema = z.object({
   createdByUser: deploymentActorUserDtoSchema,
   cancelledByUser: deploymentActorUserDtoSchema.nullable(),
   queuedAt: z.string().datetime(),
+  claimedAt: z.string().datetime().nullable(),
+  startedAt: z.string().datetime().nullable(),
+  cancelRequestedAt: z.string().datetime().nullable(),
   cancelledAt: z.string().datetime().nullable(),
+  finishedAt: z.string().datetime().nullable(),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
 });
 
 export type DeploymentStatus = z.infer<typeof deploymentStatusSchema>;
+export type DeploymentEventType = z.infer<typeof deploymentEventTypeSchema>;
+export type DeploymentEventActorType = z.infer<typeof deploymentEventActorTypeSchema>;
 export type CreateProjectDeploymentInput = z.infer<typeof createProjectDeploymentSchema>;
 export type CancelProjectDeploymentInput = z.infer<typeof cancelProjectDeploymentSchema>;
 export type ProjectDeploymentParams = z.infer<typeof projectDeploymentParamsSchema>;
 export type ListProjectDeploymentsQuery = z.infer<typeof listProjectDeploymentsQuerySchema>;
+export type ListDeploymentEventsQuery = z.infer<typeof listDeploymentEventsQuerySchema>;
 
 export type DeploymentFramework = z.infer<typeof deploymentFrameworkSchema>;
 export type DeploymentRuntime = z.infer<typeof deploymentRuntimeSchema>;

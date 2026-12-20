@@ -5,11 +5,15 @@ import {
   deploymentBuildMetadataSchema,
   type DeploymentBuildMetadata,
   type DeploymentDTO,
+  type DeploymentEventDTO,
   environmentDeploymentOverridesSchema,
   type EnvironmentDeploymentOverrides,
+  type ListDeploymentEventsQuery,
   type ListProjectDeploymentsQuery,
+  type PaginatedDeploymentEventsResponse,
   type PaginatedDeploymentsResponse,
 } from '@shipit/shared';
+import type { DeploymentEvent } from '@prisma/client';
 import { logger } from '../config/logger.js';
 import {
   type GitHubSourceResolutionProvider,
@@ -22,11 +26,13 @@ import {
   type DeploymentRepository,
   type DeploymentWithActors,
 } from '../repositories/deployment.repository.js';
+import { getRedisClient } from '../repositories/redis.js';
 import { AppError, ConflictError, NotFoundError } from '../utils/errors.js';
 import {
   secretEncryptionService,
   type SecretEncryptionProvider,
 } from '../utils/secretEncryption.js';
+import { publishDeploymentWakeup } from '../workers/deploymentWorker.js';
 
 function parseBuildMetadata(raw: unknown): DeploymentBuildMetadata {
   const parsed = deploymentBuildMetadataSchema.safeParse(raw);
@@ -77,6 +83,11 @@ function toDeploymentDTO(record: DeploymentWithActors): DeploymentDTO {
     commitMessage: record.commitMessage,
     status: record.status,
     statusReason: record.statusReason,
+    attemptCount: record.attemptCount,
+    maxAttempts: record.maxAttempts,
+    workerId: record.workerId,
+    failureCode: record.failureCode,
+    failureMessage: record.failureMessage,
     framework: record.framework,
     runtime: record.runtime,
     runtimeVersion: record.runtimeVersion,
@@ -101,9 +112,49 @@ function toDeploymentDTO(record: DeploymentWithActors): DeploymentDTO {
         }
       : null,
     queuedAt: record.queuedAt.toISOString(),
+    claimedAt: record.claimedAt ? record.claimedAt.toISOString() : null,
+    startedAt: record.startedAt ? record.startedAt.toISOString() : null,
+    cancelRequestedAt: record.cancelRequestedAt ? record.cancelRequestedAt.toISOString() : null,
     cancelledAt: record.cancelledAt ? record.cancelledAt.toISOString() : null,
+    finishedAt: record.finishedAt ? record.finishedAt.toISOString() : null,
     createdAt: record.createdAt.toISOString(),
     updatedAt: record.updatedAt.toISOString(),
+  };
+}
+
+function parseEventMetadata(
+  raw: unknown,
+): Record<string, string | number | boolean | null> {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return {};
+  }
+  const clean: Record<string, string | number | boolean | null> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (
+      typeof v === 'string' ||
+      (typeof v === 'number' && Number.isFinite(v)) ||
+      typeof v === 'boolean' ||
+      v === null
+    ) {
+      clean[k] = v;
+    }
+  }
+  return clean;
+}
+
+function toDeploymentEventDTO(record: DeploymentEvent): DeploymentEventDTO {
+  return {
+    id: record.id,
+    deploymentId: record.deploymentId,
+    projectId: record.projectId,
+    sequence: record.sequence,
+    type: record.type,
+    actorType: record.actorType,
+    actorUserId: record.actorUserId,
+    workerId: record.workerId,
+    message: record.message,
+    metadata: parseEventMetadata(record.metadata),
+    createdAt: record.createdAt.toISOString(),
   };
 }
 
@@ -141,6 +192,11 @@ export interface DeploymentService {
     query: ListProjectDeploymentsQuery,
   ): Promise<PaginatedDeploymentsResponse>;
   getDeployment(projectId: string, deploymentId: string): Promise<DeploymentDTO>;
+  listDeploymentEvents(
+    projectId: string,
+    deploymentId: string,
+    query: ListDeploymentEventsQuery,
+  ): Promise<PaginatedDeploymentEventsResponse>;
   resolveDeploymentVariablesForExecution(
     projectId: string,
     deploymentId: string,
@@ -283,6 +339,10 @@ export function createDeploymentService(
             : 'Created queued deployment snapshot',
         );
 
+        if (!persisted.replayed) {
+          void publishDeploymentWakeup(getRedisClient());
+        }
+
         return {
           deployment: toDeploymentDTO(persisted.deployment),
           replayed: persisted.replayed,
@@ -378,6 +438,50 @@ export function createDeploymentService(
         }
         throw new AppError(
           'Failed to retrieve deployment',
+          500,
+          'DEPLOYMENT_OPERATION_FAILED',
+        );
+      }
+    },
+
+    async listDeploymentEvents(
+      projectId: string,
+      deploymentId: string,
+      query: ListDeploymentEventsQuery,
+    ): Promise<PaginatedDeploymentEventsResponse> {
+      try {
+        const record = await repository.findByIdAndProjectId(projectId, deploymentId);
+        if (!record) {
+          throw new NotFoundError('Deployment not found', 'DEPLOYMENT_NOT_FOUND');
+        }
+
+        const result = await repository.listEventsByDeploymentId({
+          projectId,
+          deploymentId,
+          page: query.page,
+          limit: query.limit,
+        });
+
+        const totalPages = result.total === 0 ? 1 : Math.ceil(result.total / query.limit);
+        const isBeyondRange = query.page > totalPages;
+
+        return {
+          items: result.items.map(toDeploymentEventDTO),
+          pagination: {
+            page: query.page,
+            limit: query.limit,
+            total: result.total,
+            totalPages,
+            hasNextPage: !isBeyondRange && query.page < totalPages,
+            hasPreviousPage: result.total > 0 && !isBeyondRange && query.page > 1,
+          },
+        };
+      } catch (error) {
+        if (error instanceof AppError) {
+          throw error;
+        }
+        throw new AppError(
+          'Failed to retrieve deployment events',
           500,
           'DEPLOYMENT_OPERATION_FAILED',
         );

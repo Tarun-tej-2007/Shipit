@@ -23,6 +23,8 @@ export const logger = pino({
       '*.webhookSecret',
       '*.githubToken',
       '*.installationToken',
+      '*.leaseToken',
+      '*.claimToken',
       '*.appJwt',
       '*.oauthCode',
       '*.code',

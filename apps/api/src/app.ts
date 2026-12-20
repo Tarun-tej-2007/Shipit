@@ -6,6 +6,7 @@ import { corsOptions } from './config/cors.js';
 import type {
   GitHubInstallationService,
   GitHubRepositoryDiscoveryProvider,
+  GitHubSourceResolutionProvider,
   GitHubWebhookService,
 } from './integrations/github/index.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
@@ -13,6 +14,7 @@ import { requestIdMiddleware } from './middleware/requestId.js';
 import { requestLoggerMiddleware } from './middleware/requestLogger.js';
 import { createV1Router } from './routes/index.js';
 import { createProjectRouter } from './routes/project.routes.js';
+import type { DeploymentService } from './services/deployment.service.js';
 import type { ProjectDeploymentService } from './services/projectDeployment.service.js';
 import type { ProjectGitHubRepositoryService } from './services/projectGitHubRepository.service.js';
 
@@ -22,8 +24,10 @@ export interface CreateAppOptions {
   readonly gitHubInstallationService?: GitHubInstallationService;
   readonly gitHubWebhookService?: GitHubWebhookService;
   readonly gitHubRepositoryDiscoveryService?: GitHubRepositoryDiscoveryProvider;
+  readonly gitHubSourceResolutionService?: GitHubSourceResolutionProvider;
   readonly projectGitHubRepositoryService?: ProjectGitHubRepositoryService;
   readonly projectDeploymentService?: ProjectDeploymentService;
+  readonly deploymentService?: DeploymentService;
 }
 
 export function createApp(options: CreateAppOptions = {}): Express {
@@ -54,16 +58,20 @@ export function createApp(options: CreateAppOptions = {}): Express {
       gitHubInstallationService: options.gitHubInstallationService,
       gitHubWebhookService: options.gitHubWebhookService,
       gitHubRepositoryDiscoveryService: options.gitHubRepositoryDiscoveryService,
+      gitHubSourceResolutionService: options.gitHubSourceResolutionService,
       projectGitHubRepositoryService: options.projectGitHubRepositoryService,
       projectDeploymentService: options.projectDeploymentService,
+      deploymentService: options.deploymentService,
     }),
   );
   app.use(
     '/api/projects',
     createProjectRouter({
       gitHubRepositoryDiscoveryService: options.gitHubRepositoryDiscoveryService,
+      gitHubSourceResolutionService: options.gitHubSourceResolutionService,
       projectGitHubRepositoryService: options.projectGitHubRepositoryService,
       projectDeploymentService: options.projectDeploymentService,
+      deploymentService: options.deploymentService,
     }),
   );
 

@@ -6,11 +6,23 @@ const ENVELOPE_VERSION = 'v1';
 const IV_BYTE_LENGTH = 12;
 const AUTH_TAG_BYTE_LENGTH = 16;
 
-export interface SecretEncryptionContext {
+export interface EnvironmentVariableEncryptionContext {
+  readonly kind?: 'env-var';
   readonly projectId: string;
   readonly environmentId: string;
   readonly key: string;
 }
+
+export interface DeploymentVariableEncryptionContext {
+  readonly kind: 'deployment-env-var';
+  readonly projectId: string;
+  readonly deploymentId: string;
+  readonly key: string;
+}
+
+export type SecretEncryptionContext =
+  | EnvironmentVariableEncryptionContext
+  | DeploymentVariableEncryptionContext;
 
 export interface EncryptedSecretPayload {
   readonly encryptedValue: string;
@@ -53,6 +65,13 @@ export interface SecretEncryptionProvider {
 }
 
 function buildAadBuffer(context: SecretEncryptionContext): Buffer {
+  if (context.kind === 'deployment-env-var') {
+    return Buffer.from(
+      `shipit:deployment-env-var:${ENVELOPE_VERSION}:${context.projectId}:${context.deploymentId}:${context.key}`,
+      'utf8',
+    );
+  }
+
   return Buffer.from(
     `shipit:env-var:${ENVELOPE_VERSION}:${context.projectId}:${context.environmentId}:${context.key}`,
     'utf8',

@@ -3,8 +3,10 @@ import {
   type GitHubInstallationService,
   gitHubIntegration,
   type GitHubRepositoryDiscoveryProvider,
+  type GitHubSourceResolutionProvider,
   type GitHubWebhookService,
 } from '../integrations/github/index.js';
+import type { DeploymentService } from '../services/deployment.service.js';
 import type { ProjectDeploymentService } from '../services/projectDeployment.service.js';
 import type { ProjectGitHubRepositoryService } from '../services/projectGitHubRepository.service.js';
 import { authRouter } from './auth.routes.js';
@@ -16,8 +18,10 @@ export interface CreateV1RouterOptions {
   readonly gitHubInstallationService?: GitHubInstallationService;
   readonly gitHubWebhookService?: GitHubWebhookService;
   readonly gitHubRepositoryDiscoveryService?: GitHubRepositoryDiscoveryProvider;
+  readonly gitHubSourceResolutionService?: GitHubSourceResolutionProvider;
   readonly projectGitHubRepositoryService?: ProjectGitHubRepositoryService;
   readonly projectDeploymentService?: ProjectDeploymentService;
+  readonly deploymentService?: DeploymentService;
 }
 
 export function createV1Router(options: CreateV1RouterOptions = {}): Router {
@@ -35,8 +39,10 @@ export function createV1Router(options: CreateV1RouterOptions = {}): Router {
     '/projects',
     createProjectRouter({
       gitHubRepositoryDiscoveryService: options.gitHubRepositoryDiscoveryService,
+      gitHubSourceResolutionService: options.gitHubSourceResolutionService,
       projectGitHubRepositoryService: options.projectGitHubRepositoryService,
       projectDeploymentService: options.projectDeploymentService,
+      deploymentService: options.deploymentService,
     }),
   );
   router.use(

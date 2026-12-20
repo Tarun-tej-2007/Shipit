@@ -94,6 +94,11 @@ enum ProjectEnvironmentType {
   PRODUCTION
 }
 
+enum DeploymentStatus {
+  QUEUED
+  CANCELLED
+}
+
 model User {
   id           String   @id @default(uuid()) @db.Uuid
   email        String   @unique
@@ -113,6 +118,8 @@ model User {
   createdProjectEnvironments        ProjectEnvironment[]         @relation("CreatedProjectEnvironments")
   createdEnvironmentVariables       ProjectEnvironmentVariable[] @relation("CreatedEnvironmentVariables")
   updatedEnvironmentVariables       ProjectEnvironmentVariable[] @relation("UpdatedEnvironmentVariables")
+  createdDeployments                Deployment[]                 @relation("CreatedDeployments")
+  cancelledDeployments              Deployment[]                 @relation("CancelledDeployments")
 
   @@map("users")
 }
@@ -155,8 +162,10 @@ model Project {
   githubInstallationLink ProjectGitHubInstallation?
   githubRepository       ProjectGitHubRepository?
   deploymentConfig       ProjectDeploymentConfig?
-  environments           ProjectEnvironment[]
-  environmentVariables   ProjectEnvironmentVariable[]
+  environments                  ProjectEnvironment[]
+  environmentVariables          ProjectEnvironmentVariable[]
+  deployments                   Deployment[]
+  deploymentVariableSnapshots   DeploymentEnvironmentVariable[]
 
   @@index([ownerId])
   @@index([archivedAt])
@@ -262,6 +271,7 @@ model ProjectGitHubRepository {
   projectGitHubInstallation ProjectGitHubInstallation @relation(fields: [projectGitHubInstallationId], references: [id], onDelete: Cascade)
   selectedByUser            User                      @relation("SelectedProjectGitHubRepositories", fields: [selectedByUserId], references: [id], onDelete: Restrict)
   deploymentConfigs         ProjectDeploymentConfig[]
+  deployments               Deployment[]
 
   @@index([projectGitHubInstallationId])
   @@index([githubInstallationId])
@@ -332,6 +342,7 @@ model ProjectEnvironment {
   project       Project                      @relation(fields: [projectId], references: [id], onDelete: Cascade)
   createdByUser User                         @relation("CreatedProjectEnvironments", fields: [createdByUserId], references: [id], onDelete: Restrict)
   variables     ProjectEnvironmentVariable[]
+  deployments   Deployment[]
 
   @@unique([projectId, type])
   @@unique([projectId, slug])
@@ -364,4 +375,84 @@ model ProjectEnvironmentVariable {
   @@index([environmentId])
   @@index([environmentId, projectId])
   @@map("project_environment_variables")
+}
+
+model Deployment {
+  id                         String                    @id @default(uuid()) @db.Uuid
+  projectId                  String                    @map("project_id") @db.Uuid
+  environmentId              String?                   @map("environment_id") @db.Uuid
+  environmentType            ProjectEnvironmentType    @map("environment_type")
+  environmentName            String                    @map("environment_name")
+  environmentSlug            String                    @map("environment_slug")
+  projectGitHubRepositoryId  String?                   @map("project_github_repository_id") @db.Uuid
+  githubInstallationId       BigInt                    @map("github_installation_id")
+  githubRepositoryId         BigInt                    @map("github_repository_id")
+  repositoryOwner            String                    @map("repository_owner")
+  repositoryName             String                    @map("repository_name")
+  repositoryFullName         String                    @map("repository_full_name")
+  repositoryHtmlUrl          String                    @map("repository_html_url")
+  repositoryIsPrivate        Boolean                   @map("repository_is_private")
+  repositoryDefaultBranch    String                    @map("repository_default_branch")
+  gitRef                     String                    @map("git_ref")
+  commitSha                  String                    @map("commit_sha")
+  commitMessage              String?                   @map("commit_message")
+  status                     DeploymentStatus          @default(QUEUED)
+  statusReason               String?                   @map("status_reason")
+  framework                  DeploymentFramework
+  runtime                    DeploymentRuntime
+  runtimeVersion             String?                   @map("runtime_version")
+  packageManager             DeploymentPackageManager? @map("package_manager")
+  installCommand             String?                   @map("install_command")
+  buildCommand               String?                   @map("build_command")
+  startCommand               String?                   @map("start_command")
+  rootDirectory              String                    @default(".") @map("root_directory")
+  outputDirectory            String?                   @map("output_directory")
+  buildMetadata              Json                      @default("{}") @map("build_metadata")
+  environmentConfigOverrides Json                      @default("{}") @map("environment_config_overrides")
+  idempotencyKey             String?                   @map("idempotency_key")
+  requestFingerprint         String?                   @map("request_fingerprint")
+  createdByUserId            String                    @map("created_by_user_id") @db.Uuid
+  cancelledByUserId          String?                   @map("cancelled_by_user_id") @db.Uuid
+  queuedAt                   DateTime                  @default(now()) @map("queued_at")
+  cancelledAt                DateTime?                 @map("cancelled_at")
+  createdAt                  DateTime                  @default(now()) @map("created_at")
+  updatedAt                  DateTime                  @updatedAt @map("updated_at")
+
+  project                 Project                  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  environment             ProjectEnvironment?      @relation(fields: [environmentId], references: [id], onDelete: SetNull)
+  projectGitHubRepository ProjectGitHubRepository? @relation(fields: [projectGitHubRepositoryId], references: [id], onDelete: SetNull)
+  createdByUser           User                     @relation("CreatedDeployments", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  cancelledByUser         User?                    @relation("CancelledDeployments", fields: [cancelledByUserId], references: [id], onDelete: Restrict)
+  environmentVariables    DeploymentEnvironmentVariable[]
+
+  @@unique([id, projectId])
+  @@unique([projectId, idempotencyKey])
+  @@index([projectId, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([projectId, environmentId, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([projectId, status, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([environmentId])
+  @@index([projectGitHubRepositoryId])
+  @@index([createdByUserId])
+  @@index([cancelledByUserId])
+  @@map("deployments")
+}
+
+model DeploymentEnvironmentVariable {
+  id              String   @id @default(uuid()) @db.Uuid
+  projectId       String   @map("project_id") @db.Uuid
+  deploymentId    String   @map("deployment_id") @db.Uuid
+  key             String
+  isSecret        Boolean  @default(true) @map("is_secret")
+  encryptedValue  String   @map("encrypted_value")
+  encryptionKeyId String   @map("encryption_key_id")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  project    Project    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  deployment Deployment @relation(fields: [deploymentId, projectId], references: [id, projectId], onDelete: Cascade)
+
+  @@unique([deploymentId, key])
+  @@index([projectId])
+  @@index([deploymentId])
+  @@index([deploymentId, projectId])
+  @@map("deployment_environment_variables")
 }

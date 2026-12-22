@@ -2,6 +2,8 @@ import {
   type DeploymentBuildOutputSummary,
   RESERVED_ENVIRONMENT_VARIABLE_NAMES,
 } from '@shipit/shared';
+import type { ArtifactStorageConfig, ArtifactStorageEnv } from '../config/artifactStorage.js';
+import { env } from '../config/env.js';
 import { logger } from '../config/logger.js';
 import {
   type BuildSandboxConfig,
@@ -19,6 +21,11 @@ import {
   type FenceContainerDeploymentParams,
   type FenceContainerRemovalDecision,
 } from '../repositories/deploymentWorker.repository.js';
+import {
+  type ArtifactStorageProvider,
+  ArtifactStorageError,
+  resolveConfiguredArtifactStorage,
+} from '../services/artifactStorage.js';
 import type {
   DeploymentExecutionContext,
   DeploymentExecutionResult,
@@ -32,6 +39,7 @@ import {
 } from './dockerClient.js';
 import {
   ArchiveSecurityError,
+  inspectAndPackSandboxOutputArtifact,
   inspectSandboxOutputTar,
   sanitizeGitHubSourceTarball,
 } from './sourceArchive.js';
@@ -124,6 +132,9 @@ export interface CreateSandboxedDeploymentExecutorDeps {
   readonly sandboxEnv: BuildSandboxEnv;
   readonly dockerClient?: DockerSandboxClient;
   readonly sourceArchiveProvider?: GitHubSourceArchiveProvider;
+  readonly artifactStorageEnv?: ArtifactStorageEnv;
+  readonly artifactStorageProvider?: ArtifactStorageProvider | null;
+  readonly artifactStorageConfig?: ArtifactStorageConfig | null;
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -226,6 +237,17 @@ export function createSandboxedDeploymentExecutor(
       certPath: config.dockerCertPath,
     });
   const sourceArchiveProvider = deps.sourceArchiveProvider ?? createGitHubSourceArchiveService();
+  const configuredArtifactStorage = resolveConfiguredArtifactStorage(
+    deps.artifactStorageEnv ?? env.artifactStorage,
+  );
+  const artifactStorageProvider =
+    deps.artifactStorageProvider !== undefined
+      ? deps.artifactStorageProvider
+      : (configuredArtifactStorage?.provider ?? null);
+  const artifactStorageConfig =
+    deps.artifactStorageConfig !== undefined
+      ? deps.artifactStorageConfig
+      : (configuredArtifactStorage?.config ?? null);
 
   return {
     async execute(context: DeploymentExecutionContext): Promise<DeploymentExecutionResult> {
@@ -581,6 +603,15 @@ export function createSandboxedDeploymentExecutor(
         );
 
         let outputSummary: DeploymentBuildOutputSummary | null = null;
+        let uploadedArtifact:
+          | {
+              readonly artifactId: string;
+              readonly objectKey: string;
+              readonly attemptCount: number;
+              readonly retentionDays: number;
+            }
+          | null = null;
+
         if (normalizedOutputDir) {
           const outputPathInContainer =
             normalizedRootDir === '.'
@@ -596,14 +627,171 @@ export function createSandboxedDeploymentExecutor(
           );
           readingOutputArchive = false;
 
-          outputSummary = inspectSandboxOutputTar(rawOutputTar, {
-            outputDirectory: normalizedOutputDir,
-            maxOutputBytes: config.maxOutputBytes,
-            maxOutputFiles: config.maxOutputFiles,
-          });
+          if (artifactStorageProvider && artifactStorageConfig) {
+            // Stop the container build timeout before remote artifact transfer so
+            // uploads use their own storage timeout and cooperative abortSignal.
+            clearTimeout(timeoutHandle);
+
+            const packed = await inspectAndPackSandboxOutputArtifact(rawOutputTar, {
+              outputDirectory: normalizedOutputDir,
+              maxOutputBytes: config.maxOutputBytes,
+              maxOutputFiles: config.maxOutputFiles,
+              maxArtifactBytes: artifactStorageConfig.maxArtifactBytes,
+            });
+            outputSummary = packed.summary;
+
+            if (!context.artifactReservation) {
+              return {
+                outcome: 'FAILED',
+                failureCode: 'ARTIFACT_UPLOAD_FAILED',
+                failureMessage: 'Deployment worker lease reservation capability is unavailable',
+                retryable: false,
+                buildLogs: boundedLogs.logs,
+                buildLogsTruncated: boundedLogs.truncated,
+                buildDurationMs: Date.now() - startedAtMs,
+              };
+            }
+
+            const reservation = await context.artifactReservation.reserveArtifactUpload({
+              sha256Digest: packed.sha256Digest,
+              manifestSha256: packed.summary.digestSha256,
+              totalBytes: packed.artifactBytes,
+              uncompressedBytes: packed.summary.totalBytes,
+              fileCount: packed.summary.fileCount,
+              outputDirectory: normalizedOutputDir,
+            });
+
+            if (!reservation.ok) {
+              if (reservation.reason === 'CANCEL_REQUESTED' || context.abortSignal.aborted) {
+                return {
+                  outcome: 'CANCELLED',
+                  reason: 'Deployment cancelled before build artifact upload started',
+                };
+              }
+              return {
+                outcome: 'FAILED',
+                failureCode: 'ARTIFACT_LEASE_INVALID',
+                failureMessage: 'Deployment lease expired or was lost prior to artifact upload',
+                retryable: false,
+                buildLogs: boundedLogs.logs,
+                buildLogsTruncated: boundedLogs.truncated,
+                buildDurationMs: Date.now() - startedAtMs,
+              };
+            }
+
+            const target = reservation.target;
+            try {
+              const stored = await artifactStorageProvider.putObject({
+                objectKey: target.objectKey,
+                body: packed.tarGzBuffer,
+                expectedBytes: packed.artifactBytes,
+                expectedSha256: packed.sha256Digest,
+                maxBytes: artifactStorageConfig.maxArtifactBytes,
+                contentType: 'application/gzip',
+                abortSignal: context.abortSignal,
+              });
+
+              const verifiedHead = await artifactStorageProvider.headObject({
+                objectKey: target.objectKey,
+                abortSignal: context.abortSignal,
+              });
+
+              if (
+                !verifiedHead ||
+                verifiedHead.contentLength !== packed.artifactBytes ||
+                stored.bytesStored !== packed.artifactBytes ||
+                stored.sha256Digest !== packed.sha256Digest
+              ) {
+                throw new ArtifactStorageError(
+                  'ARTIFACT_INTEGRITY_MISMATCH',
+                  'Stored artifact verification failed size or digest comparison',
+                );
+              }
+
+              if (context.abortSignal.aborted) {
+                await artifactStorageProvider
+                  .deleteObject({ objectKey: target.objectKey })
+                  .catch(() => undefined);
+                await context.artifactReservation.markArtifactUploadFailed({
+                  artifactId: target.artifactId,
+                  failureCode: 'ARTIFACT_UPLOAD_CANCELLED',
+                  failureMessage: 'Deployment cancelled or lost lease during artifact upload',
+                });
+                return {
+                  outcome: 'CANCELLED',
+                  reason: 'Deployment cancelled or lease lost during artifact upload',
+                };
+              }
+
+              uploadedArtifact = {
+                artifactId: target.artifactId,
+                objectKey: target.objectKey,
+                attemptCount: context.attemptCount,
+                retentionDays: target.retentionDays,
+              };
+            } catch (uploadErr) {
+              await artifactStorageProvider
+                .deleteObject({ objectKey: target.objectKey })
+                .catch(() => undefined);
+              const errCode =
+                uploadErr instanceof ArtifactStorageError
+                  ? uploadErr.code
+                  : 'ARTIFACT_UPLOAD_FAILED';
+              const errMessage =
+                uploadErr instanceof ArtifactStorageError
+                  ? uploadErr.message
+                  : 'Failed uploading validated build artifact to storage';
+              await context.artifactReservation
+                .markArtifactUploadFailed({
+                  artifactId: target.artifactId,
+                  failureCode: errCode,
+                  failureMessage: errMessage,
+                })
+                .catch(() => undefined);
+
+              if (context.abortSignal.aborted) {
+                return {
+                  outcome: 'CANCELLED',
+                  reason: 'Deployment cancelled or lease lost during artifact upload',
+                };
+              }
+
+              return {
+                outcome: 'FAILED',
+                failureCode:
+                  errCode === 'ARTIFACT_SIZE_LIMIT_EXCEEDED'
+                    ? 'BUILD_OUTPUT_LIMIT_EXCEEDED'
+                    : errCode,
+                failureMessage: errMessage,
+                retryable:
+                  uploadErr instanceof ArtifactStorageError ? uploadErr.retryable : false,
+                buildLogs: boundedLogs.logs,
+                buildLogsTruncated: boundedLogs.truncated,
+                buildDurationMs: Date.now() - startedAtMs,
+              };
+            }
+          } else {
+            outputSummary = inspectSandboxOutputTar(rawOutputTar, {
+              outputDirectory: normalizedOutputDir,
+              maxOutputBytes: config.maxOutputBytes,
+              maxOutputFiles: config.maxOutputFiles,
+            });
+          }
         }
 
         if (context.abortSignal.aborted) {
+          if (uploadedArtifact && artifactStorageProvider) {
+            await artifactStorageProvider
+              .deleteObject({ objectKey: uploadedArtifact.objectKey })
+              .catch(() => undefined);
+            await context.artifactReservation
+              ?.markArtifactUploadFailed({
+                artifactId: uploadedArtifact.artifactId,
+                failureCode: 'ARTIFACT_UPLOAD_CANCELLED',
+                failureMessage: 'Deployment cancelled prior to artifact publication',
+              })
+              .catch(() => undefined);
+          }
           return {
             outcome: 'CANCELLED',
             reason: 'Deployment cancelled prior to publishing sandbox build result',
@@ -619,6 +807,7 @@ export function createSandboxedDeploymentExecutor(
           buildLogsTruncated: boundedLogs.truncated,
           buildDurationMs: Date.now() - startedAtMs,
           outputSummary,
+          ...(uploadedArtifact ? { artifact: uploadedArtifact } : {}),
         };
       } catch (err) {
         if (context.abortSignal.aborted) {

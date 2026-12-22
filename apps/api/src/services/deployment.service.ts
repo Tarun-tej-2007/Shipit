@@ -15,7 +15,7 @@ import {
   type PaginatedDeploymentEventsResponse,
   type PaginatedDeploymentsResponse,
 } from '@shipit/shared';
-import type { DeploymentEvent } from '@prisma/client';
+import type { DeploymentArtifact, DeploymentEvent } from '@prisma/client';
 import { logger } from '../config/logger.js';
 import {
   type GitHubSourceResolutionProvider,
@@ -28,6 +28,8 @@ import {
   type DeploymentRepository,
   type DeploymentWithActors,
 } from '../repositories/deployment.repository.js';
+import { deploymentArtifactRepository } from '../repositories/deploymentArtifact.repository.js';
+import { toDeploymentArtifactDTO } from './deploymentArtifact.service.js';
 import { getRedisClient } from '../repositories/redis.js';
 import { AppError, ConflictError, NotFoundError } from '../utils/errors.js';
 import {
@@ -71,7 +73,10 @@ function buildCreateRequestFingerprint(params: {
     .digest('hex');
 }
 
-function toDeploymentDTO(record: DeploymentWithActors): DeploymentDTO {
+function toDeploymentDTO(
+  record: DeploymentWithActors,
+  artifactRecord: DeploymentArtifact | null = null,
+): DeploymentDTO {
   return {
     id: record.id,
     projectId: record.projectId,
@@ -102,6 +107,7 @@ function toDeploymentDTO(record: DeploymentWithActors): DeploymentDTO {
     buildLogsTruncated: record.buildLogsTruncated,
     buildDurationMs: record.buildDurationMs,
     outputSummary: parseBuildOutputSummary(record.outputSummary),
+    artifact: artifactRecord ? toDeploymentArtifactDTO(artifactRecord) : null,
     framework: record.framework,
     runtime: record.runtime,
     runtimeVersion: record.runtimeVersion,
@@ -388,9 +394,16 @@ export function createDeploymentService(
 
         const totalPages = result.total === 0 ? 1 : Math.ceil(result.total / query.limit);
         const isBeyondRange = query.page > totalPages;
+        const artifactsByDeployment =
+          await deploymentArtifactRepository.findLatestDisplayArtifactsByDeploymentIds(
+            projectId,
+            result.items.map((item) => item.id),
+          );
 
         return {
-          items: result.items.map(toDeploymentDTO),
+          items: result.items.map((item) =>
+            toDeploymentDTO(item, artifactsByDeployment.get(item.id) ?? null),
+          ),
           pagination: {
             page: query.page,
             limit: query.limit,
@@ -445,7 +458,11 @@ export function createDeploymentService(
         if (!record) {
           throw new NotFoundError('Deployment not found', 'DEPLOYMENT_NOT_FOUND');
         }
-        return toDeploymentDTO(record);
+        const artifact = await deploymentArtifactRepository.findDisplayArtifactByDeploymentId(
+          projectId,
+          deploymentId,
+        );
+        return toDeploymentDTO(record, artifact);
       } catch (error) {
         if (error instanceof AppError) {
           throw error;
@@ -561,7 +578,12 @@ export function createDeploymentService(
             : 'Cancelled queued deployment',
         );
 
-        return toDeploymentDTO(result.deployment);
+        const existingArtifact = await deploymentArtifactRepository.findDisplayArtifactByDeploymentId(
+          projectId,
+          result.deployment.id,
+        );
+
+        return toDeploymentDTO(result.deployment, existingArtifact);
       } catch (error) {
         if (error instanceof AppError) {
           throw error;

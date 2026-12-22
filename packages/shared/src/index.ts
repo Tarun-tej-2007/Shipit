@@ -108,6 +108,7 @@ export type {
   ProjectEnvironmentDTO,
   EnvironmentVariableDTO,
   DeploymentActorUserDTO,
+  DeploymentArtifactDTO,
   DeploymentDTO,
   DeploymentEventDTO,
   PaginatedDeploymentsResponse,
@@ -115,6 +116,8 @@ export type {
 } from './types/api.js';
 
 export {
+  ARTIFACT_STORAGE_PROVIDERS,
+  DEPLOYMENT_ARTIFACT_STATES,
   DEPLOYMENT_FRAMEWORKS,
   DEPLOYMENT_RUNTIMES,
   DEPLOYMENT_PACKAGE_MANAGERS,
@@ -161,11 +164,16 @@ export {
   listProjectDeploymentsQuerySchema,
   listDeploymentEventsQuerySchema,
   deploymentActorUserDtoSchema,
+  deploymentArtifactDtoSchema,
+  deploymentArtifactStateSchema,
+  artifactStorageProviderSchema,
   deploymentEventDtoSchema,
   deploymentDtoSchema,
   type DeploymentStatus,
   type DeploymentEventType,
   type DeploymentEventActorType,
+  type ArtifactStorageProviderType,
+  type DeploymentArtifactState,
   type CreateProjectDeploymentInput,
   type CancelProjectDeploymentInput,
   type ProjectDeploymentParams,

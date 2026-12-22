@@ -5,17 +5,26 @@ import {
   environmentDeploymentOverridesSchema,
 } from '@shipit/shared';
 import type { Redis } from 'ioredis';
+import type { ArtifactStorageConfig, ArtifactStorageEnv } from '../config/artifactStorage.js';
 import { env } from '../config/env.js';
 import { logger } from '../config/logger.js';
+import { deploymentArtifactRepository } from '../repositories/deploymentArtifact.repository.js';
 import {
   deploymentWorkerRepository,
   type DeploymentWorkerRepository,
 } from '../repositories/deploymentWorker.repository.js';
 import {
+  type ArtifactStorageProvider,
+  buildArtifactObjectKey,
+  resolveConfiguredArtifactStorage,
+} from '../services/artifactStorage.js';
+import {
   deploymentService,
   type ResolvedDeploymentEnvironmentVariable,
 } from '../services/deployment.service.js';
+import { createDeploymentArtifactService } from '../services/deploymentArtifact.service.js';
 import {
+  type DeploymentArtifactReservationCapability,
   type DeploymentExecutionContext,
   type DeploymentExecutionResult,
   type DeploymentExecutor,
@@ -48,6 +57,10 @@ export interface CreateDeploymentWorkerOptions {
   readonly projectId?: string;
   readonly redisSubscriber?: Redis | null;
   readonly orphanReconciler?: () => Promise<number>;
+  readonly artifactStorageEnv?: ArtifactStorageEnv;
+  readonly artifactStorageProvider?: ArtifactStorageProvider | null;
+  readonly artifactStorageConfig?: ArtifactStorageConfig | null;
+  readonly artifactReconciler?: () => Promise<number>;
 }
 
 export interface RunWorkerCycleResult {
@@ -72,6 +85,7 @@ function buildExecutionContext(params: {
   workerId: string;
   environmentVariables: ReadonlyArray<ResolvedDeploymentEnvironmentVariable>;
   abortSignal: AbortSignal;
+  artifactReservation?: DeploymentArtifactReservationCapability;
 }): DeploymentExecutionContext {
   const { deployment } = params;
   const parsedMetadata = deploymentBuildMetadataSchema.safeParse(deployment.buildMetadata);
@@ -117,6 +131,7 @@ function buildExecutionContext(params: {
     },
     environmentVariables: params.environmentVariables,
     abortSignal: params.abortSignal,
+    ...(params.artifactReservation ? { artifactReservation: params.artifactReservation } : {}),
   };
 }
 
@@ -138,10 +153,25 @@ export async function publishDeploymentWakeup(redis: Redis | null): Promise<void
 export function createDeploymentWorker(options: CreateDeploymentWorkerOptions = {}): DeploymentWorker {
   const workerId =
     options.workerId?.trim() || `shipit-worker-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
+  const configuredArtifactStorage = resolveConfiguredArtifactStorage(
+    options.artifactStorageEnv ?? env.artifactStorage,
+  );
+  const artifactStorageProvider =
+    options.artifactStorageProvider !== undefined
+      ? options.artifactStorageProvider
+      : (configuredArtifactStorage?.provider ?? null);
+  const artifactStorageConfig =
+    options.artifactStorageConfig !== undefined
+      ? options.artifactStorageConfig
+      : (configuredArtifactStorage?.config ?? null);
   const executor =
     options.executor ??
     (env.buildSandbox.enabled
-      ? createSandboxedDeploymentExecutor({ sandboxEnv: env.buildSandbox })
+      ? createSandboxedDeploymentExecutor({
+          sandboxEnv: env.buildSandbox,
+          artifactStorageProvider,
+          artifactStorageConfig,
+        })
       : unconfiguredDeploymentExecutor);
   const orphanReconciler =
     options.orphanReconciler ??
@@ -154,6 +184,26 @@ export function createDeploymentWorker(options: CreateDeploymentWorkerOptions = 
               certPath: env.buildSandbox.config!.dockerCertPath,
             }),
           })
+      : undefined);
+  const artifactReconciler =
+    options.artifactReconciler ??
+    (artifactStorageProvider
+      ? async () => {
+          const summary = await createDeploymentArtifactService({
+            storageProvider: artifactStorageProvider,
+            ...(artifactStorageConfig
+              ? {
+                  cleanupGraceMs: artifactStorageConfig.cleanupGraceMs,
+                  uploadTimeoutMs: artifactStorageConfig.uploadTimeoutMs,
+                }
+              : {}),
+          }).reconcileOrphanedAndExpiredArtifacts();
+          return (
+            summary.deletedObjects +
+            summary.tombstonePassesCompleted +
+            summary.staleTempFilesRemoved
+          );
+        }
       : undefined);
   const workerRepository = options.workerRepository ?? deploymentWorkerRepository;
   const variableResolver =
@@ -317,12 +367,67 @@ export function createDeploymentWorker(options: CreateDeploymentWorkerOptions = 
       startHeartbeat();
 
       let executionResult: DeploymentExecutionResult;
+      const artifactReservation: DeploymentArtifactReservationCapability | undefined =
+        artifactStorageProvider && artifactStorageConfig
+          ? {
+              async reserveArtifactUpload(input) {
+                const artifactId = crypto.randomUUID();
+                const objectKey = buildArtifactObjectKey({
+                  projectId: runningTransition.deployment.projectId,
+                  deploymentId: runningTransition.deployment.id,
+                  attemptCount: runningTransition.deployment.attemptCount,
+                  artifactId,
+                });
+                const res = await deploymentArtifactRepository.reserveUploadWithLeaseSafely({
+                  artifactId,
+                  projectId: runningTransition.deployment.projectId,
+                  deploymentId: runningTransition.deployment.id,
+                  attemptCount: runningTransition.deployment.attemptCount,
+                  workerId,
+                  leaseToken,
+                  storageProvider: artifactStorageProvider.providerName,
+                  objectKey,
+                  sha256Digest: input.sha256Digest,
+                  manifestSha256: input.manifestSha256,
+                  totalBytes: input.totalBytes,
+                  uncompressedBytes: input.uncompressedBytes,
+                  fileCount: input.fileCount,
+                  outputDirectory: input.outputDirectory,
+                });
+                if (!res.reserved) {
+                  return { ok: false, reason: res.reason };
+                }
+                return {
+                  ok: true,
+                  target: {
+                    artifactId,
+                    storageProvider: artifactStorageProvider.providerName,
+                    objectKey,
+                    retentionDays: artifactStorageConfig.retentionDays,
+                  },
+                };
+              },
+              async markArtifactUploadFailed(input) {
+                await deploymentArtifactRepository.markUploadFailedSafely({
+                  artifactId: input.artifactId,
+                  deploymentId: runningTransition.deployment.id,
+                  projectId: runningTransition.deployment.projectId,
+                  attemptCount: runningTransition.deployment.attemptCount,
+                  failureCode: input.failureCode,
+                  failureMessage: input.failureMessage,
+                  cleanupGraceMs: artifactStorageConfig.cleanupGraceMs,
+                });
+              },
+            }
+          : undefined;
+
       try {
         const context = buildExecutionContext({
           deployment: runningTransition.deployment,
           workerId,
           environmentVariables: envVars,
           abortSignal: abortController.signal,
+          ...(artifactReservation ? { artifactReservation } : {}),
         });
         executionResult = await executor.execute(context);
       } catch (execError) {
@@ -347,14 +452,54 @@ export function createDeploymentWorker(options: CreateDeploymentWorkerOptions = 
         }
       }
 
-      const completion = await workerRepository.completeWithLeaseSafely({
-        deploymentId: deployment.id,
-        workerId,
-        leaseToken,
-        result: executionResult,
-      });
+      const uploadedArtifactForCleanup =
+        executionResult.outcome === 'SUCCEEDED' ? executionResult.artifact ?? null : null;
+
+      let completion: Awaited<ReturnType<DeploymentWorkerRepository['completeWithLeaseSafely']>>;
+      try {
+        completion = await workerRepository.completeWithLeaseSafely({
+          deploymentId: deployment.id,
+          workerId,
+          leaseToken,
+          result: executionResult,
+        });
+      } catch (err) {
+        if (uploadedArtifactForCleanup) {
+          await deploymentArtifactRepository
+            .markUploadFailedSafely({
+              artifactId: uploadedArtifactForCleanup.artifactId,
+              deploymentId: deployment.id,
+              projectId: deployment.projectId,
+              attemptCount: uploadedArtifactForCleanup.attemptCount,
+              failureCode: 'ARTIFACT_PUBLICATION_FAILED',
+              failureMessage: 'Database completion failed after artifact upload',
+              ...(artifactStorageConfig ? { cleanupGraceMs: artifactStorageConfig.cleanupGraceMs } : {}),
+            })
+            .catch(() => undefined);
+          await artifactStorageProvider
+            ?.deleteObject({ objectKey: uploadedArtifactForCleanup.objectKey })
+            .catch(() => undefined);
+        }
+        throw err;
+      }
 
       if (!completion.applied) {
+        if (uploadedArtifactForCleanup) {
+          await deploymentArtifactRepository
+            .markUploadFailedSafely({
+              artifactId: uploadedArtifactForCleanup.artifactId,
+              deploymentId: deployment.id,
+              projectId: deployment.projectId,
+              attemptCount: uploadedArtifactForCleanup.attemptCount,
+              failureCode: 'ARTIFACT_LEASE_LOST',
+              failureMessage: 'Deployment lease expired or was cancelled before artifact publication',
+              ...(artifactStorageConfig ? { cleanupGraceMs: artifactStorageConfig.cleanupGraceMs } : {}),
+            })
+            .catch(() => undefined);
+          await artifactStorageProvider
+            ?.deleteObject({ objectKey: uploadedArtifactForCleanup.objectKey })
+            .catch(() => undefined);
+        }
         logger.warn(
           {
             workerId,
@@ -419,6 +564,20 @@ export function createDeploymentWorker(options: CreateDeploymentWorkerOptions = 
         }
       } catch {
         // Non-fatal: container reconciliation retries on subsequent sweep cycles
+      }
+    }
+
+    if (artifactReconciler) {
+      try {
+        const cleaned = await artifactReconciler();
+        if (cleaned > 0) {
+          logger.info(
+            { workerId, cleanedArtifactCount: cleaned },
+            'Reconciled orphaned or expired deployment build artifacts',
+          );
+        }
+      } catch {
+        // Non-fatal: artifact reconciliation retries on subsequent sweep cycles
       }
     }
 

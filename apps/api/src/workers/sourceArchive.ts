@@ -51,6 +51,13 @@ export interface InspectedBuildOutputSummary {
   readonly digestSha256: string;
 }
 
+export interface PackedBuildArtifactResult {
+  readonly summary: InspectedBuildOutputSummary;
+  readonly tarGzBuffer: Buffer;
+  readonly artifactBytes: number;
+  readonly sha256Digest: string;
+}
+
 const TAR_BLOCK_SIZE = 512;
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
@@ -677,14 +684,13 @@ export async function sanitizeGitHubSourceTarball(
   };
 }
 
-/**
- * Validates build output copied from the disposable container via Docker archive API.
- * Rejects path traversal, symlinks/hardlinks/devices, excessive file counts, and excessive bytes.
- */
-export function inspectSandboxOutputTar(
+function validateOutputFilesAndSummarize(
   tarBuffer: Buffer,
   options: InspectOutputArchiveOptions,
-): InspectedBuildOutputSummary {
+): {
+  readonly fileEntries: SanitizedArchiveEntry[];
+  readonly summary: InspectedBuildOutputSummary;
+} {
   const parsed = parseValidatedTarBuffer(tarBuffer, {
     stripRootSegment: false,
     maxFiles: options.maxOutputFiles,
@@ -711,9 +717,59 @@ export function inspectSandboxOutputTar(
   }
 
   return {
-    directory: options.outputDirectory,
-    fileCount: fileEntries.length,
-    totalBytes: parsed.totalBytes,
-    digestSha256: manifestHash.digest('hex'),
+    fileEntries,
+    summary: {
+      directory: options.outputDirectory,
+      fileCount: fileEntries.length,
+      totalBytes: parsed.totalBytes,
+      digestSha256: manifestHash.digest('hex'),
+    },
+  };
+}
+
+/**
+ * Validates build output copied from the disposable container via Docker archive API.
+ * Rejects path traversal, symlinks/hardlinks/devices, excessive file counts, and excessive bytes.
+ */
+export function inspectSandboxOutputTar(
+  tarBuffer: Buffer,
+  options: InspectOutputArchiveOptions,
+): InspectedBuildOutputSummary {
+  return validateOutputFilesAndSummarize(tarBuffer, options).summary;
+}
+
+/**
+ * Validates build output tar and repacks regular files into a canonical gzipped USTAR archive
+ * ready for private artifact storage, enforcing compressed size caps and computing its SHA-256 digest.
+ */
+export async function inspectAndPackSandboxOutputArtifact(
+  tarBuffer: Buffer,
+  options: InspectOutputArchiveOptions & { readonly maxArtifactBytes: number },
+): Promise<PackedBuildArtifactResult> {
+  const { fileEntries, summary } = validateOutputFilesAndSummarize(tarBuffer, options);
+  const canonicalTar = buildCanonicalUstarTar(fileEntries, { uid: 0, gid: 0 });
+  const tarGzBuffer = await new Promise<Buffer>((resolve, reject) => {
+    zlib.gzip(canonicalTar, (err, compressed) => {
+      if (err) {
+        reject(new ArchiveSecurityError('BUILD_OUTPUT_INVALID', 'Failed compressing build output archive'));
+        return;
+      }
+      resolve(compressed);
+    });
+  });
+
+  if (tarGzBuffer.length > options.maxArtifactBytes) {
+    throw new ArchiveSecurityError(
+      'BUILD_OUTPUT_LIMIT_EXCEEDED',
+      `Compressed build artifact exceeds maximum configured size (${options.maxArtifactBytes} bytes)`,
+    );
+  }
+
+  const sha256Digest = crypto.createHash('sha256').update(tarGzBuffer).digest('hex');
+  return {
+    summary,
+    tarGzBuffer,
+    artifactBytes: tarGzBuffer.length,
+    sha256Digest,
   };
 }

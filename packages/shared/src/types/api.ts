@@ -1,4 +1,6 @@
 import type {
+  ArtifactStorageProviderType,
+  DeploymentArtifactState,
   DeploymentBuildMetadata,
   DeploymentBuildOutputSummary,
   DeploymentFramework,
@@ -354,6 +356,30 @@ export interface DeploymentActorUserDTO {
   email: string;
 }
 
+export interface DeploymentArtifactDTO {
+  id: string;
+  deploymentId: string;
+  projectId: string;
+  attemptCount: number;
+  storageProvider: ArtifactStorageProviderType;
+  state: DeploymentArtifactState;
+  sha256Digest: string;
+  manifestSha256: string;
+  totalBytes: number;
+  uncompressedBytes: number;
+  fileCount: number;
+  outputDirectory: string;
+  contentType: string;
+  failureCode: string | null;
+  failureMessage: string | null;
+  uploadedAt: string | null;
+  verifiedAt: string | null;
+  expiresAt: string | null;
+  deletedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface DeploymentDTO {
   id: string;
   projectId: string;
@@ -384,6 +410,7 @@ export interface DeploymentDTO {
   buildLogsTruncated: boolean;
   buildDurationMs: number | null;
   outputSummary: DeploymentBuildOutputSummary | null;
+  artifact: DeploymentArtifactDTO | null;
   framework: DeploymentFramework;
   runtime: DeploymentRuntime;
   runtimeVersion: string | null;

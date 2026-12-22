@@ -1,6 +1,7 @@
 import {
   type CreateProjectDeploymentInput,
   createProjectDeploymentSchema,
+  type DeploymentArtifactState,
   DEPLOYMENT_STATUSES,
   type DeploymentDTO,
   type DeploymentEventDTO,
@@ -12,11 +13,13 @@ import {
 import {
   CheckCircle2,
   Clock,
+  Download,
   ExternalLink,
   GitBranch,
   GitCommit,
   Info,
   Lock,
+  Package,
   Rocket,
   ShieldAlert,
   User,
@@ -27,6 +30,7 @@ import {
   isNonTerminalDeploymentStatus,
   useCancelProjectDeployment,
   useCreateProjectDeployment,
+  useDownloadDeploymentArtifact,
   useProjectDeploymentDetail,
   useProjectDeploymentEvents,
   useProjectDeployments,
@@ -77,6 +81,34 @@ function isCancellableStatus(status: DeploymentStatus): boolean {
   return status === 'QUEUED' || status === 'CLAIMED' || status === 'RUNNING';
 }
 
+function getArtifactStateBadge(state: DeploymentArtifactState): {
+  tone: 'info' | 'neutral' | 'success' | 'warning' | 'danger';
+  label: string;
+} {
+  switch (state) {
+    case 'AVAILABLE':
+      return { tone: 'success', label: 'AVAILABLE' };
+    case 'UPLOADING':
+      return { tone: 'info', label: 'UPLOADING' };
+    case 'FAILED':
+      return { tone: 'danger', label: 'FAILED' };
+    case 'EXPIRED':
+      return { tone: 'warning', label: 'EXPIRED' };
+    case 'DELETED':
+      return { tone: 'neutral', label: 'DELETED' };
+  }
+}
+
+function formatByteSize(bytes: number): string {
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1)} KiB (${bytes} B)`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MiB (${bytes} B)`;
+}
+
 export function ProjectDeploymentsPanel({ project }: ProjectDeploymentsPanelProps) {
   const canManage = project.currentUserRole === 'OWNER' || project.currentUserRole === 'ADMIN';
 
@@ -111,6 +143,8 @@ export function ProjectDeploymentsPanel({ project }: ProjectDeploymentsPanelProp
 
   const createMutation = useCreateProjectDeployment(project.id);
   const cancelMutation = useCancelProjectDeployment(project.id);
+  const downloadArtifactMutation = useDownloadDeploymentArtifact(project.id);
+  const [artifactDownloadError, setArtifactDownloadError] = useState<string | null>(null);
 
   const environments = environmentsQuery.data ?? [];
   const selectedRepo = repositoryQuery.data?.repository ?? null;
@@ -185,7 +219,11 @@ export function ProjectDeploymentsPanel({ project }: ProjectDeploymentsPanelProp
         onPageChange={setPage}
         feedback={feedback}
         onOpenCreate={() => setCreateOpen(true)}
-        onOpenDetail={(deployment) => setDetailDeploymentId(deployment.id)}
+        onOpenDetail={(deployment) => {
+          setArtifactDownloadError(null);
+          downloadArtifactMutation.reset();
+          setDetailDeploymentId(deployment.id);
+        }}
         onOpenCancel={(deployment) => {
           setCancelReason('');
           cancelMutation.reset();
@@ -220,7 +258,11 @@ export function ProjectDeploymentsPanel({ project }: ProjectDeploymentsPanelProp
       {/* Deployment Snapshot Detail Modal */}
       <Modal
         open={Boolean(detailDeploymentId)}
-        onClose={() => setDetailDeploymentId(null)}
+        onClose={() => {
+          setArtifactDownloadError(null);
+          downloadArtifactMutation.reset();
+          setDetailDeploymentId(null);
+        }}
         title="Deployment Snapshot"
         description="Immutable source and configuration snapshot recorded at queue time."
       >
@@ -252,6 +294,21 @@ export function ProjectDeploymentsPanel({ project }: ProjectDeploymentsPanelProp
                   : 'Unable to load execution event history.'
                 : null
             }
+            onDownloadArtifact={() => {
+              if (!detailDeploymentId) return;
+              setArtifactDownloadError(null);
+              downloadArtifactMutation.mutate(detailDeploymentId, {
+                onError: (err) => {
+                  setArtifactDownloadError(
+                    err instanceof ApiClientError
+                      ? err.message
+                      : 'Failed to download build artifact.',
+                  );
+                },
+              });
+            }}
+            isDownloadingArtifact={downloadArtifactMutation.isPending}
+            artifactDownloadError={artifactDownloadError}
           />
         )}
       </Modal>
@@ -512,7 +569,12 @@ export function DeploymentsCardView({
                         </div>
                       </td>
                       <td className="px-3.5 py-2.5">
-                        <Badge tone={statusBadge.tone}>{statusBadge.label}</Badge>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge tone={statusBadge.tone}>{statusBadge.label}</Badge>
+                          {deployment.artifact?.state === 'AVAILABLE' ? (
+                            <Badge tone="success">Artifact</Badge>
+                          ) : null}
+                        </div>
                         {deployment.attemptCount > 0 ? (
                           <div className="mt-1 font-mono text-[10px] text-zinc-500">
                             Attempt {deployment.attemptCount}/{deployment.maxAttempts}
@@ -735,6 +797,9 @@ export interface DeploymentDetailSnapshotViewProps {
   events?: DeploymentEventDTO[];
   eventsLoading?: boolean;
   eventsError?: string | null;
+  onDownloadArtifact?: () => void;
+  isDownloadingArtifact?: boolean;
+  artifactDownloadError?: string | null;
 }
 
 export function DeploymentDetailSnapshotView({
@@ -742,6 +807,9 @@ export function DeploymentDetailSnapshotView({
   events = [],
   eventsLoading = false,
   eventsError = null,
+  onDownloadArtifact,
+  isDownloadingArtifact = false,
+  artifactDownloadError = null,
 }: DeploymentDetailSnapshotViewProps) {
   const statusBadge = getDeploymentStatusBadge(deployment.status);
   const overrideEntries = Object.entries(deployment.environmentConfigOverrides);
@@ -917,8 +985,11 @@ export function DeploymentDetailSnapshotView({
         </dl>
       </div>
 
-      {/* Execution Output Summary & Redacted Logs */}
-      {deployment.outputSummary || deployment.buildLogs !== null || deployment.buildDurationMs !== null ? (
+      {/* Execution Output Summary, Build Artifact & Redacted Logs */}
+      {deployment.artifact ||
+      deployment.outputSummary ||
+      deployment.buildLogs !== null ||
+      deployment.buildDurationMs !== null ? (
         <div className="space-y-2">
           <div className="flex items-center justify-between">
             <h4 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
@@ -931,7 +1002,90 @@ export function DeploymentDetailSnapshotView({
             ) : null}
           </div>
 
-          {deployment.outputSummary ? (
+          {deployment.artifact ? (
+            <div className="space-y-2 rounded-md border border-border-default bg-canvas/60 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Package className="h-3.5 w-3.5 text-sky-400" />
+                  <span className="font-semibold text-zinc-100">Build Artifact</span>
+                  <Badge tone={getArtifactStateBadge(deployment.artifact.state).tone}>
+                    {getArtifactStateBadge(deployment.artifact.state).label}
+                  </Badge>
+                </div>
+                {deployment.artifact.state === 'AVAILABLE' && onDownloadArtifact ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    isLoading={isDownloadingArtifact}
+                    onClick={onDownloadArtifact}
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Download Artifact
+                  </Button>
+                ) : null}
+              </div>
+
+              {artifactDownloadError ? (
+                <div className="rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-rose-200">
+                  {artifactDownloadError}
+                </div>
+              ) : null}
+
+              {deployment.artifact.state === 'FAILED' ? (
+                <div className="rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-rose-200">
+                  <span className="font-mono font-semibold">
+                    {deployment.artifact.failureCode ?? 'ARTIFACT_FAILED'}
+                  </span>
+                  {deployment.artifact.failureMessage ? ` — ${deployment.artifact.failureMessage}` : ''}
+                </div>
+              ) : deployment.artifact.state === 'EXPIRED' ? (
+                <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-amber-200">
+                  Artifact retention period expired; download is no longer available.
+                </div>
+              ) : deployment.artifact.state === 'DELETED' ? (
+                <div className="rounded-md border border-border-default bg-surface-elevated/60 px-3 py-2 text-zinc-300">
+                  Artifact object has been deleted from private storage.
+                </div>
+              ) : deployment.artifact.state === 'UPLOADING' ? (
+                <div className="rounded-md border border-sky-500/25 bg-sky-500/10 px-3 py-2 text-sky-200">
+                  Artifact upload is in progress and has not been verified yet.
+                </div>
+              ) : null}
+
+              <dl className="grid grid-cols-1 gap-2 font-mono sm:grid-cols-2">
+                <div>
+                  <dt className="text-[11px] text-zinc-500">Output Directory</dt>
+                  <dd className="mt-0.5 text-zinc-100">{deployment.artifact.outputDirectory}</dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] text-zinc-500">Files / Archive Size</dt>
+                  <dd className="mt-0.5 text-zinc-100">
+                    {deployment.artifact.fileCount} files ·{' '}
+                    {formatByteSize(deployment.artifact.totalBytes)}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] text-zinc-500">Artifact SHA-256</dt>
+                  <dd
+                    className="mt-0.5 truncate text-zinc-300"
+                    title={deployment.artifact.sha256Digest}
+                  >
+                    {deployment.artifact.sha256Digest.slice(0, 16)}…
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] text-zinc-500">Storage / Retention</dt>
+                  <dd className="mt-0.5 text-zinc-300">
+                    {deployment.artifact.storageProvider}
+                    {deployment.artifact.expiresAt
+                      ? ` · Expires ${new Date(deployment.artifact.expiresAt).toLocaleDateString()}`
+                      : ''}
+                  </dd>
+                </div>
+              </dl>
+            </div>
+          ) : deployment.outputSummary ? (
             <div className="space-y-1.5">
               <dl className="grid grid-cols-1 gap-2 rounded-md border border-emerald-500/25 bg-emerald-500/5 p-3 font-mono sm:grid-cols-3">
                 <div>
@@ -952,7 +1106,7 @@ export function DeploymentDetailSnapshotView({
                 </div>
               </dl>
               <p className="text-[11px] text-zinc-400">
-                Build output metadata summary only — artifact storage and public serving are not enabled yet.
+                Build output metadata summary only — artifact storage is disabled on this environment.
               </p>
             </div>
           ) : null}

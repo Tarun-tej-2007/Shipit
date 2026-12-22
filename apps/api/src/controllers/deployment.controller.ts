@@ -1,7 +1,9 @@
+import { pipeline } from 'node:stream/promises';
 import {
   type ApiSuccessResponse,
   type CancelProjectDeploymentInput,
   type CreateProjectDeploymentInput,
+  type DeploymentArtifactDTO,
   type DeploymentDTO,
   deploymentIdempotencyKeySchema,
   type ListDeploymentEventsQuery,
@@ -14,6 +16,10 @@ import {
   deploymentService as defaultDeploymentService,
   type DeploymentService,
 } from '../services/deployment.service.js';
+import {
+  deploymentArtifactService as defaultDeploymentArtifactService,
+  type DeploymentArtifactService,
+} from '../services/deploymentArtifact.service.js';
 import { BadRequestError, UnauthorizedError } from '../utils/errors.js';
 
 function getAuthUserId(req: Request): string {
@@ -53,12 +59,14 @@ function parseHeaderIdempotencyKey(req: Request): string | undefined {
 
 export interface CreateDeploymentControllerDeps {
   readonly deploymentLifecycleService?: DeploymentService;
+  readonly deploymentArtifactService?: DeploymentArtifactService;
 }
 
 export function createDeploymentController(
   deps: CreateDeploymentControllerDeps = {},
 ) {
   const service = deps.deploymentLifecycleService ?? defaultDeploymentService;
+  const artifactService = deps.deploymentArtifactService ?? defaultDeploymentArtifactService;
 
   return {
     createDeployment: async (req: Request, res: Response): Promise<void> => {
@@ -149,6 +157,53 @@ export function createDeploymentController(
         requestId: req.requestId,
       };
       res.status(200).json(payload);
+    },
+
+    getDeploymentArtifact: async (req: Request, res: Response): Promise<void> => {
+      const projectId = getProjectId(req);
+      const deploymentId = req.params.deploymentId as string;
+
+      const artifact = await artifactService.getArtifactMetadata(projectId, deploymentId);
+      const payload: ApiSuccessResponse<DeploymentArtifactDTO> = {
+        data: artifact,
+        requestId: req.requestId,
+      };
+      res.status(200).json(payload);
+    },
+
+    downloadDeploymentArtifact: async (req: Request, res: Response): Promise<void> => {
+      const projectId = getProjectId(req);
+      const deploymentId = req.params.deploymentId as string;
+
+      const opened = await artifactService.openArtifactDownload(projectId, deploymentId);
+      const onClose = () => {
+        if (!opened.stream.destroyed) {
+          opened.stream.destroy();
+        }
+      };
+      req.on('close', onClose);
+
+      res.status(200);
+      res.setHeader('Content-Type', opened.contentType);
+      res.setHeader('Content-Length', String(opened.contentLength));
+      res.setHeader('Content-Disposition', `attachment; filename="${opened.filename}"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('ETag', `"${opened.sha256Digest}"`);
+
+      try {
+        await pipeline(opened.stream, res);
+      } catch (err) {
+        if (res.headersSent) {
+          if (!res.destroyed) {
+            res.destroy();
+          }
+          return;
+        }
+        throw err;
+      } finally {
+        req.off('close', onClose);
+      }
     },
   };
 }

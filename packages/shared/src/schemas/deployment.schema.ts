@@ -410,6 +410,8 @@ export const DEPLOYMENT_EVENT_TYPES = [
   'DEPLOYMENT_CANCELLED',
   'DEPLOYMENT_SUCCEEDED',
   'DEPLOYMENT_FAILED',
+  'DEPLOYMENT_ARTIFACT_UPLOADED',
+  'DEPLOYMENT_ARTIFACT_FAILED',
 ] as const;
 
 export const deploymentEventTypeSchema = z.enum(DEPLOYMENT_EVENT_TYPES);
@@ -417,6 +419,18 @@ export const deploymentEventTypeSchema = z.enum(DEPLOYMENT_EVENT_TYPES);
 export const DEPLOYMENT_EVENT_ACTOR_TYPES = ['USER', 'WORKER', 'SYSTEM'] as const;
 
 export const deploymentEventActorTypeSchema = z.enum(DEPLOYMENT_EVENT_ACTOR_TYPES);
+
+export const ARTIFACT_STORAGE_PROVIDERS = ['LOCAL', 'S3'] as const;
+export const artifactStorageProviderSchema = z.enum(ARTIFACT_STORAGE_PROVIDERS);
+
+export const DEPLOYMENT_ARTIFACT_STATES = [
+  'UPLOADING',
+  'AVAILABLE',
+  'FAILED',
+  'DELETED',
+  'EXPIRED',
+] as const;
+export const deploymentArtifactStateSchema = z.enum(DEPLOYMENT_ARTIFACT_STATES);
 
 const SAFE_GIT_REF_PATTERN = /^[A-Za-z0-9._/-]{1,200}$/;
 
@@ -550,6 +564,30 @@ export const deploymentBuildOutputSummarySchema = z.object({
   digestSha256: z.string().regex(/^[a-f0-9]{64}$/),
 });
 
+export const deploymentArtifactDtoSchema = z.object({
+  id: z.string().uuid(),
+  deploymentId: z.string().uuid(),
+  projectId: z.string().uuid(),
+  attemptCount: z.number().int().positive(),
+  storageProvider: artifactStorageProviderSchema,
+  state: deploymentArtifactStateSchema,
+  sha256Digest: z.string().regex(/^[a-f0-9]{64}$/),
+  manifestSha256: z.string().regex(/^[a-f0-9]{64}$/),
+  totalBytes: z.number().int().nonnegative(),
+  uncompressedBytes: z.number().int().nonnegative(),
+  fileCount: z.number().int().nonnegative(),
+  outputDirectory: z.string(),
+  contentType: z.string(),
+  failureCode: z.string().nullable(),
+  failureMessage: z.string().nullable(),
+  uploadedAt: z.string().datetime().nullable(),
+  verifiedAt: z.string().datetime().nullable(),
+  expiresAt: z.string().datetime().nullable(),
+  deletedAt: z.string().datetime().nullable(),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+});
+
 export const deploymentDtoSchema = z.object({
   id: z.string().uuid(),
   projectId: z.string().uuid(),
@@ -580,6 +618,7 @@ export const deploymentDtoSchema = z.object({
   buildLogsTruncated: z.boolean(),
   buildDurationMs: z.number().int().nonnegative().nullable(),
   outputSummary: deploymentBuildOutputSummarySchema.nullable(),
+  artifact: deploymentArtifactDtoSchema.nullable(),
   framework: deploymentFrameworkSchema,
   runtime: deploymentRuntimeSchema,
   runtimeVersion: z.string().nullable(),
@@ -606,6 +645,8 @@ export const deploymentDtoSchema = z.object({
 export type DeploymentStatus = z.infer<typeof deploymentStatusSchema>;
 export type DeploymentEventType = z.infer<typeof deploymentEventTypeSchema>;
 export type DeploymentEventActorType = z.infer<typeof deploymentEventActorTypeSchema>;
+export type ArtifactStorageProviderType = z.infer<typeof artifactStorageProviderSchema>;
+export type DeploymentArtifactState = z.infer<typeof deploymentArtifactStateSchema>;
 export type CreateProjectDeploymentInput = z.infer<typeof createProjectDeploymentSchema>;
 export type CancelProjectDeploymentInput = z.infer<typeof cancelProjectDeploymentSchema>;
 export type ProjectDeploymentParams = z.infer<typeof projectDeploymentParamsSchema>;

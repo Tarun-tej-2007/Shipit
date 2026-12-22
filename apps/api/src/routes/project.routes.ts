@@ -34,6 +34,7 @@ import { requireAuth } from '../middleware/auth.js';
 import { requireProjectPermission } from '../middleware/projectAuth.js';
 import { validateRequest } from '../middleware/validate.js';
 import { createDeploymentService, type DeploymentService } from '../services/deployment.service.js';
+import type { DeploymentArtifactService } from '../services/deploymentArtifact.service.js';
 import type { ProjectDeploymentService } from '../services/projectDeployment.service.js';
 import {
   createProjectGitHubRepositoryService,
@@ -47,6 +48,7 @@ export interface CreateProjectRouterOptions {
   readonly projectGitHubRepositoryService?: ProjectGitHubRepositoryService;
   readonly projectDeploymentService?: ProjectDeploymentService;
   readonly deploymentService?: DeploymentService;
+  readonly deploymentArtifactService?: DeploymentArtifactService;
 }
 
 export function createProjectRouter(options: CreateProjectRouterOptions = {}): Router {
@@ -67,7 +69,10 @@ export function createProjectRouter(options: CreateProjectRouterOptions = {}): R
     (options.gitHubSourceResolutionService
       ? createDeploymentService({ sourceResolver: options.gitHubSourceResolutionService })
       : undefined);
-  const deployments = createDeploymentController({ deploymentLifecycleService });
+  const deployments = createDeploymentController({
+    deploymentLifecycleService,
+    deploymentArtifactService: options.deploymentArtifactService,
+  });
 
   router.use(requireAuth);
 
@@ -344,6 +349,20 @@ export function createProjectRouter(options: CreateProjectRouterOptions = {}): R
     }),
     requireProjectPermission('deployment:read', { hideAccessDeniedAsNotFound: true }),
     asyncHandler(deployments.listDeploymentEvents),
+  );
+
+  router.get(
+    '/:projectId/deployments/:deploymentId/artifact',
+    validateRequest({ params: projectDeploymentParamsSchema }),
+    requireProjectPermission('deployment:read', { hideAccessDeniedAsNotFound: true }),
+    asyncHandler(deployments.getDeploymentArtifact),
+  );
+
+  router.get(
+    '/:projectId/deployments/:deploymentId/artifact/download',
+    validateRequest({ params: projectDeploymentParamsSchema }),
+    requireProjectPermission('deployment:read', { hideAccessDeniedAsNotFound: true }),
+    asyncHandler(deployments.downloadDeploymentArtifact),
   );
 
   router.post(

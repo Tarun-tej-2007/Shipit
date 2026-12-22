@@ -10,7 +10,15 @@ import {
   appendDeploymentEventInTx,
   assertDeploymentTransition,
 } from './deployment.repository.js';
+import { publishUploadedArtifactInTx } from './deploymentArtifact.repository.js';
 import { prisma } from './prisma.js';
+
+export interface WorkerArtifactOutcomePayload {
+  readonly artifactId: string;
+  readonly objectKey: string;
+  readonly attemptCount: number;
+  readonly retentionDays: number;
+}
 
 export type WorkerTerminalOrRetryOutcome =
   | {
@@ -20,6 +28,7 @@ export type WorkerTerminalOrRetryOutcome =
       readonly buildLogsTruncated?: boolean;
       readonly buildDurationMs?: number | null;
       readonly outputSummary?: DeploymentBuildOutputSummary | null;
+      readonly artifact?: WorkerArtifactOutcomePayload | null;
     }
   | {
       readonly outcome: 'FAILED';
@@ -743,6 +752,24 @@ export const deploymentWorkerRepository: DeploymentWorkerRepository = {
           ? JSON.stringify(params.result.outputSummary)
           : null;
 
+        let publishedArtifactId: string | null = null;
+        if (params.result.artifact) {
+          if (params.result.artifact.attemptCount !== row.attempt_count) {
+            return { applied: false, reason: 'LEASE_LOST' };
+          }
+          const published = await publishUploadedArtifactInTx(tx, {
+            artifactId: params.result.artifact.artifactId,
+            deploymentId: row.id,
+            projectId: row.project_id,
+            attemptCount: row.attempt_count,
+            retentionDays: params.result.artifact.retentionDays,
+          });
+          if (!published) {
+            return { applied: false, reason: 'LEASE_LOST' };
+          }
+          publishedArtifactId = published.id;
+        }
+
         await tx.$executeRaw`
           UPDATE deployments
           SET
@@ -760,6 +787,28 @@ export const deploymentWorkerRepository: DeploymentWorkerRepository = {
             updated_at = (clock_timestamp() AT TIME ZONE 'UTC')::timestamp(3)
           WHERE id = ${row.id}::uuid
         `;
+
+        if (publishedArtifactId && params.result.artifact) {
+          await appendDeploymentEventInTx(tx, {
+            projectId: row.project_id,
+            deploymentId: row.id,
+            type: 'DEPLOYMENT_ARTIFACT_UPLOADED',
+            actorType: 'WORKER',
+            workerId: params.workerId,
+            dedupeKey: `artifact-uploaded:${row.attempt_count}:${publishedArtifactId}`,
+            message: 'Verified and published deployment build artifact',
+            metadata: {
+              artifactId: publishedArtifactId,
+              attemptCount: row.attempt_count,
+              ...(params.result.outputSummary
+                ? {
+                    outputFileCount: params.result.outputSummary.fileCount,
+                    outputTotalBytes: params.result.outputSummary.totalBytes,
+                  }
+                : {}),
+            },
+          });
+        }
 
         await appendDeploymentEventInTx(tx, {
           projectId: row.project_id,

@@ -568,3 +568,28 @@ export function useCancelProjectDeployment(projectId: string) {
     },
   });
 }
+
+export function useDownloadDeploymentArtifact(projectId: string) {
+  const { authedDownload } = useAuth();
+
+  return useMutation({
+    mutationFn: async (deploymentId: string) => {
+      const downloaded = await authedDownload(
+        `/projects/${projectId}/deployments/${deploymentId}/artifact/download`,
+      );
+      const objectUrl = URL.createObjectURL(downloaded.blob);
+      try {
+        const anchor = document.createElement('a');
+        anchor.href = objectUrl;
+        anchor.download = downloaded.filename;
+        anchor.style.display = 'none';
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+      return downloaded.filename;
+    },
+  });
+}

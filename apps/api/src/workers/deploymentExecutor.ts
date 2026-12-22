@@ -1,4 +1,5 @@
 import type {
+  ArtifactStorageProviderType,
   DeploymentBuildMetadata,
   DeploymentFramework,
   DeploymentPackageManager,
@@ -8,6 +9,32 @@ import type {
 } from '@shipit/shared';
 import type { WorkerTerminalOrRetryOutcome } from '../repositories/deploymentWorker.repository.js';
 import type { ResolvedDeploymentEnvironmentVariable } from '../services/deployment.service.js';
+
+export interface ReservedArtifactTarget {
+  readonly artifactId: string;
+  readonly storageProvider: ArtifactStorageProviderType;
+  readonly objectKey: string;
+  readonly retentionDays: number;
+}
+
+export interface DeploymentArtifactReservationCapability {
+  reserveArtifactUpload(input: {
+    readonly sha256Digest: string;
+    readonly manifestSha256: string;
+    readonly totalBytes: number;
+    readonly uncompressedBytes: number;
+    readonly fileCount: number;
+    readonly outputDirectory: string;
+  }): Promise<
+    | { readonly ok: true; readonly target: ReservedArtifactTarget }
+    | { readonly ok: false; readonly reason: string }
+  >;
+  markArtifactUploadFailed(input: {
+    readonly artifactId: string;
+    readonly failureCode: string;
+    readonly failureMessage: string;
+  }): Promise<void>;
+}
 
 export interface DeploymentExecutionContext {
   readonly deploymentId: string;
@@ -47,6 +74,7 @@ export interface DeploymentExecutionContext {
   };
   readonly environmentVariables: ReadonlyArray<ResolvedDeploymentEnvironmentVariable>;
   readonly abortSignal: AbortSignal;
+  readonly artifactReservation?: DeploymentArtifactReservationCapability;
 }
 
 export type DeploymentExecutionResult = WorkerTerminalOrRetryOutcome;

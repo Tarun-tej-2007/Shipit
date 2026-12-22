@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { z } from 'zod';
+import { type ArtifactStorageEnv, parseArtifactStorageEnv } from './artifactStorage.js';
 import { type GitHubIntegrationEnv, parseGitHubEnv } from './github.js';
 import { type BuildSandboxEnv, parseBuildSandboxEnv } from './sandbox.js';
 
@@ -194,6 +195,7 @@ export type AppEnv = Readonly<
     github: GitHubIntegrationEnv;
     secretEncryption: SecretEncryptionKeyRing;
     buildSandbox: BuildSandboxEnv;
+    artifactStorage: ArtifactStorageEnv;
   }
 >;
 
@@ -225,6 +227,7 @@ export function parseEnv(rawEnv: Record<string, string | undefined> = process.en
   const github = parseGitHubEnv(rawEnv);
   const secretEncryption = parseSecretEncryptionEnv(rawEnv);
   const buildSandbox = parseBuildSandboxEnv(rawEnv, { isProduction });
+  const artifactStorage = parseArtifactStorageEnv(rawEnv, { isProduction });
 
   if (isProduction && github.enabled && !data.REDIS_URL) {
     throw new Error(
@@ -242,6 +245,7 @@ export function parseEnv(rawEnv: Record<string, string | undefined> = process.en
     github,
     secretEncryption,
     buildSandbox,
+    artifactStorage,
   });
 }
 

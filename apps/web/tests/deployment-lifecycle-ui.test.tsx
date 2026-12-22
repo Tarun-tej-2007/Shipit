@@ -1,4 +1,5 @@
 import type {
+  DeploymentArtifactDTO,
   DeploymentDTO,
   DeploymentEventDTO,
   PaginationMeta,
@@ -43,6 +44,7 @@ function buildSampleDeployment(overrides: Partial<DeploymentDTO> = {}): Deployme
     buildLogsTruncated: false,
     buildDurationMs: null,
     outputSummary: null,
+    artifact: null,
     framework: 'NEXTJS',
     runtime: 'NODEJS',
     runtimeVersion: '20.11',
@@ -302,5 +304,85 @@ describe('Phase 2.3.2 & 2.3.3.1 — Deployment Lifecycle & Worker Orchestration 
     expect(detailHtml).toContain('#1');
     expect(detailHtml).toContain('DEPLOYMENT_CLAIMED');
     expect(detailHtml).toContain('shipit-worker-1');
+    expect(detailHtml).not.toContain('Download Artifact');
+  });
+
+  it('renders build artifact download and status states cleanly without misleading controls', () => {
+    const baseArtifact: DeploymentArtifactDTO = {
+      id: '77777777-7777-4777-8777-777777777777',
+      deploymentId: '99999999-9999-4999-8999-999999999999',
+      projectId: '11111111-1111-4111-8111-111111111111',
+      attemptCount: 1,
+      storageProvider: 'S3',
+      state: 'AVAILABLE',
+      sha256Digest: 'b'.repeat(64),
+      manifestSha256: 'c'.repeat(64),
+      totalBytes: 4096,
+      uncompressedBytes: 8192,
+      fileCount: 7,
+      outputDirectory: 'dist',
+      contentType: 'application/gzip',
+      failureCode: null,
+      failureMessage: null,
+      uploadedAt: '2026-12-22T10:00:00.000Z',
+      verifiedAt: '2026-12-22T10:00:00.000Z',
+      expiresAt: '2027-01-21T10:00:00.000Z',
+      deletedAt: null,
+      createdAt: '2026-12-22T09:59:50.000Z',
+      updatedAt: '2026-12-22T10:00:00.000Z',
+    };
+
+    const availableHtml = renderToStaticMarkup(
+      <DeploymentDetailSnapshotView
+        deployment={buildSampleDeployment({
+          status: 'SUCCEEDED',
+          artifact: baseArtifact,
+        })}
+        onDownloadArtifact={vi.fn()}
+      />,
+    );
+    expect(availableHtml).toContain('Build Artifact');
+    expect(availableHtml).toContain('AVAILABLE');
+    expect(availableHtml).toContain('7 files');
+    expect(availableHtml).toContain('4.0 KiB (4096 B)');
+    expect(availableHtml).toContain('bbbbbbbbbbbbbbbb');
+    expect(availableHtml).toContain('Download Artifact');
+
+    const errorAndLoadingHtml = renderToStaticMarkup(
+      <DeploymentDetailSnapshotView
+        deployment={buildSampleDeployment({
+          status: 'SUCCEEDED',
+          artifact: baseArtifact,
+        })}
+        onDownloadArtifact={vi.fn()}
+        isDownloadingArtifact={true}
+        artifactDownloadError="Build artifact retention period has expired"
+      />,
+    );
+    expect(errorAndLoadingHtml).toContain('Build artifact retention period has expired');
+    expect(errorAndLoadingHtml).toContain('disabled=""');
+
+    for (const nonDownloadable of [
+      {
+        state: 'FAILED' as const,
+        failureCode: 'ARTIFACT_UPLOAD_FAILED',
+        failureMessage: 'Object storage timed out during transfer',
+      },
+      { state: 'UPLOADING' as const },
+      { state: 'EXPIRED' as const },
+      { state: 'DELETED' as const },
+    ]) {
+      const html = renderToStaticMarkup(
+        <DeploymentDetailSnapshotView
+          deployment={buildSampleDeployment({
+            status: 'SUCCEEDED',
+            artifact: { ...baseArtifact, ...nonDownloadable },
+          })}
+          onDownloadArtifact={vi.fn()}
+        />,
+      );
+      expect(html).toContain(nonDownloadable.state);
+      expect(html).not.toContain('Download Artifact');
+    }
   });
 });

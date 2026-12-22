@@ -15,6 +15,7 @@ import { requestLoggerMiddleware } from './middleware/requestLogger.js';
 import { createV1Router } from './routes/index.js';
 import { createProjectRouter } from './routes/project.routes.js';
 import type { DeploymentService } from './services/deployment.service.js';
+import type { DeploymentArtifactService } from './services/deploymentArtifact.service.js';
 import type { ProjectDeploymentService } from './services/projectDeployment.service.js';
 import type { ProjectGitHubRepositoryService } from './services/projectGitHubRepository.service.js';
 
@@ -28,6 +29,7 @@ export interface CreateAppOptions {
   readonly projectGitHubRepositoryService?: ProjectGitHubRepositoryService;
   readonly projectDeploymentService?: ProjectDeploymentService;
   readonly deploymentService?: DeploymentService;
+  readonly deploymentArtifactService?: DeploymentArtifactService;
 }
 
 export function createApp(options: CreateAppOptions = {}): Express {
@@ -62,6 +64,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
       projectGitHubRepositoryService: options.projectGitHubRepositoryService,
       projectDeploymentService: options.projectDeploymentService,
       deploymentService: options.deploymentService,
+      deploymentArtifactService: options.deploymentArtifactService,
     }),
   );
   app.use(
@@ -72,6 +75,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
       projectGitHubRepositoryService: options.projectGitHubRepositoryService,
       projectDeploymentService: options.projectDeploymentService,
       deploymentService: options.deploymentService,
+      deploymentArtifactService: options.deploymentArtifactService,
     }),
   );
 

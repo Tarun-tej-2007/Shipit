@@ -9,7 +9,12 @@ import {
   useRef,
   useState,
 } from 'react';
-import { ApiClientError, apiRequest } from '../lib/api';
+import {
+  ApiClientError,
+  apiDownloadBlob,
+  apiRequest,
+  type DownloadedBlobResult,
+} from '../lib/api';
 import { queryClient } from '../lib/queryClient';
 
 interface AuthContextValue {
@@ -22,6 +27,7 @@ interface AuthContextValue {
     path: string,
     options?: Omit<RequestInit, 'body'> & { body?: unknown },
   ) => Promise<T>;
+  authedDownload: (path: string) => Promise<DownloadedBlobResult>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -117,11 +123,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [applyToken]);
 
-  const authedRequest = useCallback(
-    async <T,>(
-      path: string,
-      options: Omit<RequestInit, 'body'> & { body?: unknown } = {},
-    ): Promise<T> => {
+  const executeWithAuthRetry = useCallback(
+    async <T,>(run: (token: string) => Promise<T>): Promise<T> => {
       let currentToken = tokenRef.current;
       if (!currentToken) {
         currentToken = await refreshAccessToken();
@@ -131,24 +134,38 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
 
       try {
-        return await apiRequest<T>(path, {
-          ...options,
-          accessToken: currentToken,
-        });
+        return await run(currentToken);
       } catch (error) {
         if (error instanceof ApiClientError && error.status === 401) {
           const nextToken = await refreshAccessToken();
           if (nextToken) {
-            return apiRequest<T>(path, {
-              ...options,
-              accessToken: nextToken,
-            });
+            return run(nextToken);
           }
         }
         throw error;
       }
     },
     [refreshAccessToken],
+  );
+
+  const authedRequest = useCallback(
+    async <T,>(
+      path: string,
+      options: Omit<RequestInit, 'body'> & { body?: unknown } = {},
+    ): Promise<T> =>
+      executeWithAuthRetry((token) =>
+        apiRequest<T>(path, {
+          ...options,
+          accessToken: token,
+        }),
+      ),
+    [executeWithAuthRetry],
+  );
+
+  const authedDownload = useCallback(
+    (path: string): Promise<DownloadedBlobResult> =>
+      executeWithAuthRetry((token) => apiDownloadBlob(path, { accessToken: token })),
+    [executeWithAuthRetry],
   );
 
   const value = useMemo<AuthContextValue>(
@@ -159,8 +176,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setAuthSession,
       logout,
       authedRequest,
+      authedDownload,
     }),
-    [user, accessToken, isInitializing, setAuthSession, logout, authedRequest],
+    [user, accessToken, isInitializing, setAuthSession, logout, authedRequest, authedDownload],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

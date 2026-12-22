@@ -76,4 +76,27 @@
   - Public deployment hosting/serving and CDN distribution remain deferred.
   - If a project or deployment is hard-deleted via SQL cascade outside normal archiving (`archivedAt`), storage objects without DB rows require periodic storage-bucket lifecycle policies (e.g. S3 lifecycle expiration rules) for reclamation.
   - Monitor `DEPLOYMENT_ARTIFACT_FAILED` events, `reconcileOrphanedAndExpiredArtifacts` failed deletes, and S3 4xx/5xx metrics.
+
+---
+
+## 5. Standalone Worker Process Architecture & Lifecycle (Phase 2.4.1)
+
+- **Process Separation (`server.ts` vs. `worker.ts`):**
+  - **Control-Plane API ([server.ts](apps/api/src/server.ts)):** Serves HTTP routes (`/api/v1/...` and `/api/...`), authenticates users, enforces RBAC, enqueues deployments in PostgreSQL, and optionally publishes Redis wake-up nudges. Does **not** run `DeploymentWorker` and does **not** require `DOCKER_HOST`, `DOCKER_CERT_PATH`, `BUILD_SANDBOX_ENABLED=true`, or `WORKER_*` configuration.
+  - **Deployment Worker ([worker.ts](apps/api/src/worker.ts)):** Runs `createDeploymentWorker()` independently via PostgreSQL-authoritative `FOR UPDATE SKIP LOCKED` job claiming, `SandboxedDeploymentExecutor`, container orphan reconciliation (`reconcileOrphanedSandboxContainers`), and artifact reconciliation (`reconcileOrphanedAndExpiredArtifacts`).
+- **Configuration Isolation & Production Safety (`parseWorkerEnv` in [worker.ts config](apps/api/src/config/worker.ts)):**
+  - `WORKER_POLL_INTERVAL_MS` (`500..60000`, default `2000`)
+  - `WORKER_LEASE_DURATION_MS` (`10000..600000`, default `60000`)
+  - `WORKER_HEARTBEAT_INTERVAL_MS` (`1000..120000`, default `15000`; must satisfy `heartbeatIntervalMs < leaseDurationMs / 2`)
+  - `WORKER_REDIS_WAKEUP_ENABLED` (optional boolean; defaults to enabled when `REDIS_URL` is configured, non-fatal fallback to PostgreSQL polling if Redis connect fails transiently at runtime)
+  - In `NODE_ENV=production` worker mode, startup fails closed unless `BUILD_SANDBOX_ENABLED=true`, `ARTIFACT_STORAGE_ENABLED=true` (`s3` only; `local` rejected), PostgreSQL health check passes, and Docker daemon `ping()` + pinned `BUILD_SANDBOX_IMAGE` check succeed.
+- **Commands:**
+  - Development: `npm run worker:dev --workspace=@shipit/api` (`tsx watch src/worker.ts`)
+  - Production: `npm run build --workspace=@shipit/api && npm run worker:start --workspace=@shipit/api` (`node dist/worker.js`)
+- **Graceful Shutdown & Forced Termination Recovery:**
+  - Repeated `SIGINT` / `SIGTERM` signals are deduplicated into one idempotent shutdown sequence:
+    1. Calls `worker.stop()`, stopping new deployment claims while waiting cleanly for any in-flight build/upload or reconciliation cycle to persist its outcome with heartbeats kept active.
+    2. Disconnects the dedicated Redis wake-up subscriber and shared Redis client only after `worker.stop()` settles.
+    3. Disconnects Prisma cleanly and exits (`0` cleanly, `1` if cleanup errors occurred).
+  - Never marks in-flight work `SUCCEEDED` or `CANCELLED` solely to exit early. If killed forcibly (`SIGKILL`) before graceful stop finishes, PostgreSQL lease expiration (`lease_expires_at <= clock_timestamp()`), `reclaimExpiredLeasesSafely()`, `reconcileOrphanedSandboxContainers()`, and `reconcileOrphanedAndExpiredArtifacts()` automatically recover stalled deployments, orphan containers, and partial artifacts on surviving/restarted workers.
   - Live S3 integration against an external S3 provider (AWS S3/R2/MinIO) is not run in offline CI; S3 adapter logic was tested with a mock `S3Client` and local storage/worker/API paths were tested against real PostgreSQL and filesystem storage.

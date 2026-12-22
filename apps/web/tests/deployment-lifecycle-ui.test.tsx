@@ -39,6 +39,10 @@ function buildSampleDeployment(overrides: Partial<DeploymentDTO> = {}): Deployme
     workerId: null,
     failureCode: null,
     failureMessage: null,
+    buildLogs: null,
+    buildLogsTruncated: false,
+    buildDurationMs: null,
+    outputSummary: null,
     framework: 'NEXTJS',
     runtime: 'NODEJS',
     runtimeVersion: '20.11',
@@ -272,6 +276,15 @@ describe('Phase 2.3.2 & 2.3.3.1 — Deployment Lifecycle & Worker Orchestration 
           status: 'RUNNING',
           attemptCount: 1,
           workerId: 'shipit-worker-1',
+          buildDurationMs: 1450,
+          buildLogs: 'pnpm build\nBuilt dist cleanly',
+          buildLogsTruncated: true,
+          outputSummary: {
+            directory: 'dist',
+            fileCount: 4,
+            totalBytes: 2048,
+            digestSha256: 'a'.repeat(64),
+          },
           claimedAt: '2026-12-17T12:00:05.000Z',
           startedAt: '2026-12-17T12:00:06.000Z',
         })}
@@ -280,6 +293,11 @@ describe('Phase 2.3.2 & 2.3.3.1 — Deployment Lifecycle & Worker Orchestration 
     );
     expect(detailHtml).toContain('shipit-org/api-service');
     expect(detailHtml).toContain('a1b2c3d4e5f60718293a4b5c6d7e8f9012345678');
+    expect(detailHtml).toContain('Sandbox Build Output');
+    expect(detailHtml).toContain('4 files · 2048 B');
+    expect(detailHtml).toContain('Duration: 1450ms');
+    expect(detailHtml).toContain('Built dist cleanly');
+    expect(detailHtml).toContain('Truncated');
     expect(detailHtml).toContain('Execution Event Timeline');
     expect(detailHtml).toContain('#1');
     expect(detailHtml).toContain('DEPLOYMENT_CLAIMED');

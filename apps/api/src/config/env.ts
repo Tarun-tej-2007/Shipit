@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { z } from 'zod';
 import { type GitHubIntegrationEnv, parseGitHubEnv } from './github.js';
+import { type BuildSandboxEnv, parseBuildSandboxEnv } from './sandbox.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -192,6 +193,7 @@ export type AppEnv = Readonly<
     corsOrigins: string[];
     github: GitHubIntegrationEnv;
     secretEncryption: SecretEncryptionKeyRing;
+    buildSandbox: BuildSandboxEnv;
   }
 >;
 
@@ -222,6 +224,7 @@ export function parseEnv(rawEnv: Record<string, string | undefined> = process.en
 
   const github = parseGitHubEnv(rawEnv);
   const secretEncryption = parseSecretEncryptionEnv(rawEnv);
+  const buildSandbox = parseBuildSandboxEnv(rawEnv, { isProduction });
 
   if (isProduction && github.enabled && !data.REDIS_URL) {
     throw new Error(
@@ -238,6 +241,7 @@ export function parseEnv(rawEnv: Record<string, string | undefined> = process.en
     corsOrigins,
     github,
     secretEncryption,
+    buildSandbox,
   });
 }
 

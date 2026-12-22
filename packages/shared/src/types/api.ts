@@ -1,5 +1,6 @@
 import type {
   DeploymentBuildMetadata,
+  DeploymentBuildOutputSummary,
   DeploymentFramework,
   DeploymentPackageManager,
   DeploymentRuntime,
@@ -379,6 +380,10 @@ export interface DeploymentDTO {
   workerId: string | null;
   failureCode: string | null;
   failureMessage: string | null;
+  buildLogs: string | null;
+  buildLogsTruncated: boolean;
+  buildDurationMs: number | null;
+  outputSummary: DeploymentBuildOutputSummary | null;
   framework: DeploymentFramework;
   runtime: DeploymentRuntime;
   runtimeVersion: string | null;

@@ -543,6 +543,13 @@ export const deploymentEventDtoSchema = z.object({
   createdAt: z.string().datetime(),
 });
 
+export const deploymentBuildOutputSummarySchema = z.object({
+  directory: z.string(),
+  fileCount: z.number().int().nonnegative(),
+  totalBytes: z.number().int().nonnegative(),
+  digestSha256: z.string().regex(/^[a-f0-9]{64}$/),
+});
+
 export const deploymentDtoSchema = z.object({
   id: z.string().uuid(),
   projectId: z.string().uuid(),
@@ -569,6 +576,10 @@ export const deploymentDtoSchema = z.object({
   workerId: z.string().nullable(),
   failureCode: z.string().nullable(),
   failureMessage: z.string().nullable(),
+  buildLogs: z.string().nullable(),
+  buildLogsTruncated: z.boolean(),
+  buildDurationMs: z.number().int().nonnegative().nullable(),
+  outputSummary: deploymentBuildOutputSummarySchema.nullable(),
   framework: deploymentFrameworkSchema,
   runtime: deploymentRuntimeSchema,
   runtimeVersion: z.string().nullable(),
@@ -606,6 +617,7 @@ export type DeploymentRuntime = z.infer<typeof deploymentRuntimeSchema>;
 export type DeploymentPackageManager = z.infer<typeof deploymentPackageManagerSchema>;
 export type ProjectEnvironmentType = z.infer<typeof projectEnvironmentTypeSchema>;
 export type DeploymentBuildMetadata = z.infer<typeof deploymentBuildMetadataSchema>;
+export type DeploymentBuildOutputSummary = z.infer<typeof deploymentBuildOutputSummarySchema>;
 export type EnvironmentDeploymentOverrides = z.infer<typeof environmentDeploymentOverridesSchema>;
 export type UpdateProjectDeploymentConfigInput = z.infer<
   typeof updateProjectDeploymentConfigSchema

@@ -5,6 +5,7 @@ import {
   environmentDeploymentOverridesSchema,
 } from '@shipit/shared';
 import type { Redis } from 'ioredis';
+import { env } from '../config/env.js';
 import { logger } from '../config/logger.js';
 import {
   deploymentWorkerRepository,
@@ -20,6 +21,11 @@ import {
   type DeploymentExecutor,
   unconfiguredDeploymentExecutor,
 } from './deploymentExecutor.js';
+import { HttpDockerSandboxClient } from './dockerClient.js';
+import {
+  createSandboxedDeploymentExecutor,
+  reconcileOrphanedSandboxContainers,
+} from './sandboxDeploymentExecutor.js';
 
 export const DEFAULT_WORKER_LEASE_DURATION_MS = 30_000;
 export const DEFAULT_WORKER_HEARTBEAT_INTERVAL_MS = 10_000;
@@ -41,6 +47,7 @@ export interface CreateDeploymentWorkerOptions {
   readonly pollIntervalMs?: number;
   readonly projectId?: string;
   readonly redisSubscriber?: Redis | null;
+  readonly orphanReconciler?: () => Promise<number>;
 }
 
 export interface RunWorkerCycleResult {
@@ -131,7 +138,23 @@ export async function publishDeploymentWakeup(redis: Redis | null): Promise<void
 export function createDeploymentWorker(options: CreateDeploymentWorkerOptions = {}): DeploymentWorker {
   const workerId =
     options.workerId?.trim() || `shipit-worker-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
-  const executor = options.executor ?? unconfiguredDeploymentExecutor;
+  const executor =
+    options.executor ??
+    (env.buildSandbox.enabled
+      ? createSandboxedDeploymentExecutor({ sandboxEnv: env.buildSandbox })
+      : unconfiguredDeploymentExecutor);
+  const orphanReconciler =
+    options.orphanReconciler ??
+    (env.buildSandbox.enabled && env.buildSandbox.config && !options.executor
+      ? () =>
+          reconcileOrphanedSandboxContainers({
+            dockerClient: new HttpDockerSandboxClient({
+              dockerHost: env.buildSandbox.config!.dockerHost,
+              tlsVerify: env.buildSandbox.config!.dockerTlsVerify,
+              certPath: env.buildSandbox.config!.dockerCertPath,
+            }),
+          })
+      : undefined);
   const workerRepository = options.workerRepository ?? deploymentWorkerRepository;
   const variableResolver =
     options.variableResolver ??
@@ -383,6 +406,20 @@ export function createDeploymentWorker(options: CreateDeploymentWorkerOptions = 
         },
         'Recovered expired deployment worker leases',
       );
+    }
+
+    if (orphanReconciler) {
+      try {
+        const reaped = await orphanReconciler();
+        if (reaped > 0) {
+          logger.warn(
+            { workerId, reapedCount: reaped },
+            'Reaped orphaned sandbox build containers with expired or terminal leases',
+          );
+        }
+      } catch {
+        // Non-fatal: container reconciliation retries on subsequent sweep cycles
+      }
     }
 
     if (stopRequested) {

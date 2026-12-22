@@ -430,6 +430,10 @@ model Deployment {
   leaseExpiresAt             DateTime?                 @map("lease_expires_at")
   failureCode                String?                   @map("failure_code")
   failureMessage             String?                   @map("failure_message")
+  buildLogs                  String?                   @map("build_logs")
+  buildLogsTruncated         Boolean                   @default(false) @map("build_logs_truncated")
+  buildDurationMs            Int?                      @map("build_duration_ms")
+  outputSummary              Json?                     @map("output_summary")
   framework                  DeploymentFramework
   runtime                    DeploymentRuntime
   runtimeVersion             String?                   @map("runtime_version")

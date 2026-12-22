@@ -4,6 +4,7 @@ import {
   type DeploymentStatus,
   Prisma,
 } from '@prisma/client';
+import type { DeploymentBuildOutputSummary } from '@shipit/shared';
 import { redactGitHubSecrets } from '../integrations/github/github.errors.js';
 import {
   appendDeploymentEventInTx,
@@ -15,16 +16,26 @@ export type WorkerTerminalOrRetryOutcome =
   | {
       readonly outcome: 'SUCCEEDED';
       readonly summary?: string;
+      readonly buildLogs?: string | null;
+      readonly buildLogsTruncated?: boolean;
+      readonly buildDurationMs?: number | null;
+      readonly outputSummary?: DeploymentBuildOutputSummary | null;
     }
   | {
       readonly outcome: 'FAILED';
       readonly failureCode: string;
       readonly failureMessage: string;
       readonly retryable: boolean;
+      readonly buildLogs?: string | null;
+      readonly buildLogsTruncated?: boolean;
+      readonly buildDurationMs?: number | null;
     }
   | {
       readonly outcome: 'CANCELLED';
       readonly reason?: string;
+      readonly buildLogs?: string | null;
+      readonly buildLogsTruncated?: boolean;
+      readonly buildDurationMs?: number | null;
     };
 
 export interface ClaimNextDeploymentParams {
@@ -89,10 +100,33 @@ export interface ReclaimedLeaseRecord {
   readonly nextStatus: DeploymentStatus;
 }
 
+export interface FenceContainerDeploymentParams {
+  readonly deploymentId: string;
+  readonly expectedAttemptCount: number | null;
+  readonly expectedWorkerId: string | null;
+}
+
+export type FenceContainerRemovalDecision =
+  | {
+      readonly removable: true;
+      readonly reason:
+        | 'NOT_FOUND'
+        | 'TERMINAL_OR_QUEUED'
+        | 'SUPERSEDED_ATTEMPT'
+        | 'LEASE_RECLAIMED';
+    }
+  | {
+      readonly removable: false;
+      readonly reason: 'LOCKED_OR_IN_FLIGHT' | 'ACTIVE_LEASE';
+    };
+
 export interface DeploymentWorkerRepository {
   reclaimExpiredLeasesSafely(
     params?: ReclaimExpiredLeasesParams,
   ): Promise<ReclaimedLeaseRecord[]>;
+  fenceContainerDeploymentForRemovalSafely(
+    params: FenceContainerDeploymentParams,
+  ): Promise<FenceContainerRemovalDecision>;
   claimNextDeploymentSafely(
     params: ClaimNextDeploymentParams,
   ): Promise<ClaimedDeploymentRecord | null>;
@@ -154,6 +188,132 @@ function sanitizeFailureMessage(message: string): string {
   return (redacted.length > 0 ? redacted : 'Deployment execution failed').slice(0, 300);
 }
 
+function sanitizeOptionalBuildLogs(raw: string | null | undefined): string | null {
+  if (raw === null || raw === undefined) {
+    return null;
+  }
+  return redactGitHubSecrets(raw);
+}
+
+function normalizeDurationMs(raw: number | null | undefined): number | null {
+  if (raw === null || raw === undefined || !Number.isFinite(raw) || raw < 0) {
+    return null;
+  }
+  return Math.trunc(raw);
+}
+
+async function reclaimExpiredDeploymentRowInTx(
+  tx: Prisma.TransactionClient,
+  row: LockedExpiredRow,
+): Promise<ReclaimedLeaseRecord> {
+  await appendDeploymentEventInTx(tx, {
+    projectId: row.project_id,
+    deploymentId: row.id,
+    type: 'DEPLOYMENT_LEASE_EXPIRED',
+    actorType: 'SYSTEM',
+    workerId: row.worker_id,
+    dedupeKey: `lease-expired:${row.attempt_count}:${row.worker_id ?? 'unknown'}`,
+    message: `Worker lease expired cleanly for attempt ${row.attempt_count}`,
+    metadata: {
+      attemptCount: row.attempt_count,
+      previousStatus: row.status,
+    },
+  });
+
+  let nextStatus: DeploymentStatus;
+  if (row.status === 'CANCELLING' || row.cancel_requested_at !== null) {
+    assertDeploymentTransition(row.status, 'CANCELLED');
+    nextStatus = 'CANCELLED';
+
+    await tx.$executeRaw`
+      UPDATE deployments
+      SET
+        status = 'CANCELLED'::"DeploymentStatus",
+        cancelled_at = COALESCE(cancelled_at, (clock_timestamp() AT TIME ZONE 'UTC')::timestamp(3)),
+        finished_at = (clock_timestamp() AT TIME ZONE 'UTC')::timestamp(3),
+        worker_id = NULL,
+        lease_token = NULL,
+        lease_expires_at = NULL,
+        updated_at = (clock_timestamp() AT TIME ZONE 'UTC')::timestamp(3)
+      WHERE id = ${row.id}::uuid
+    `;
+
+    await appendDeploymentEventInTx(tx, {
+      projectId: row.project_id,
+      deploymentId: row.id,
+      type: 'DEPLOYMENT_CANCELLED',
+      actorType: 'SYSTEM',
+      dedupeKey: 'cancelled',
+      message: 'Deployment finalized as cancelled after worker lease expiration',
+    });
+  } else if (row.attempt_count < row.max_attempts) {
+    assertDeploymentTransition(row.status, 'QUEUED');
+    nextStatus = 'QUEUED';
+
+    await tx.$executeRaw`
+      UPDATE deployments
+      SET
+        status = 'QUEUED'::"DeploymentStatus",
+        worker_id = NULL,
+        lease_token = NULL,
+        lease_expires_at = NULL,
+        updated_at = (clock_timestamp() AT TIME ZONE 'UTC')::timestamp(3)
+      WHERE id = ${row.id}::uuid
+    `;
+
+    await appendDeploymentEventInTx(tx, {
+      projectId: row.project_id,
+      deploymentId: row.id,
+      type: 'DEPLOYMENT_RETRY_SCHEDULED',
+      actorType: 'SYSTEM',
+      dedupeKey: `retry-scheduled:${row.attempt_count}`,
+      message: `Deployment re-queued after lease expiration (attempt ${row.attempt_count}/${row.max_attempts})`,
+      metadata: {
+        attemptCount: row.attempt_count,
+        maxAttempts: row.max_attempts,
+      },
+    });
+  } else {
+    assertDeploymentTransition(row.status, 'FAILED');
+    nextStatus = 'FAILED';
+
+    await tx.$executeRaw`
+      UPDATE deployments
+      SET
+        status = 'FAILED'::"DeploymentStatus",
+        finished_at = (clock_timestamp() AT TIME ZONE 'UTC')::timestamp(3),
+        failure_code = 'LEASE_EXPIRED_MAX_ATTEMPTS',
+        failure_message = 'Deployment exceeded maximum worker attempts after lease expiration',
+        worker_id = NULL,
+        lease_token = NULL,
+        lease_expires_at = NULL,
+        updated_at = (clock_timestamp() AT TIME ZONE 'UTC')::timestamp(3)
+      WHERE id = ${row.id}::uuid
+    `;
+
+    await appendDeploymentEventInTx(tx, {
+      projectId: row.project_id,
+      deploymentId: row.id,
+      type: 'DEPLOYMENT_FAILED',
+      actorType: 'SYSTEM',
+      dedupeKey: `finished:${row.attempt_count}:failed`,
+      message: 'Deployment failed after exhausting maximum attempts on expired leases',
+      metadata: {
+        attemptCount: row.attempt_count,
+        maxAttempts: row.max_attempts,
+        failureCode: 'LEASE_EXPIRED_MAX_ATTEMPTS',
+      },
+    });
+  }
+
+  return {
+    deploymentId: row.id,
+    projectId: row.project_id,
+    previousStatus: row.status,
+    nextStatus,
+  };
+}
+
 export const deploymentWorkerRepository: DeploymentWorkerRepository = {
   async reclaimExpiredLeasesSafely(
     params: ReclaimExpiredLeasesParams = {},
@@ -188,115 +348,76 @@ export const deploymentWorkerRepository: DeploymentWorkerRepository = {
       const reclaimed: ReclaimedLeaseRecord[] = [];
 
       for (const row of expiredRows) {
-        await appendDeploymentEventInTx(tx, {
-          projectId: row.project_id,
-          deploymentId: row.id,
-          type: 'DEPLOYMENT_LEASE_EXPIRED',
-          actorType: 'SYSTEM',
-          workerId: row.worker_id,
-          dedupeKey: `lease-expired:${row.attempt_count}:${row.worker_id ?? 'unknown'}`,
-          message: `Worker lease expired cleanly for attempt ${row.attempt_count}`,
-          metadata: {
-            attemptCount: row.attempt_count,
-            previousStatus: row.status,
-          },
-        });
-
-        let nextStatus: DeploymentStatus;
-        if (row.status === 'CANCELLING' || row.cancel_requested_at !== null) {
-          assertDeploymentTransition(row.status, 'CANCELLED');
-          nextStatus = 'CANCELLED';
-
-          await tx.$executeRaw`
-            UPDATE deployments
-            SET
-              status = 'CANCELLED'::"DeploymentStatus",
-              cancelled_at = COALESCE(cancelled_at, (clock_timestamp() AT TIME ZONE 'UTC')::timestamp(3)),
-              finished_at = (clock_timestamp() AT TIME ZONE 'UTC')::timestamp(3),
-              worker_id = NULL,
-              lease_token = NULL,
-              lease_expires_at = NULL,
-              updated_at = (clock_timestamp() AT TIME ZONE 'UTC')::timestamp(3)
-            WHERE id = ${row.id}::uuid
-          `;
-
-          await appendDeploymentEventInTx(tx, {
-            projectId: row.project_id,
-            deploymentId: row.id,
-            type: 'DEPLOYMENT_CANCELLED',
-            actorType: 'SYSTEM',
-            dedupeKey: 'cancelled',
-            message: 'Deployment finalized as cancelled after worker lease expiration',
-          });
-        } else if (row.attempt_count < row.max_attempts) {
-          assertDeploymentTransition(row.status, 'QUEUED');
-          nextStatus = 'QUEUED';
-
-          await tx.$executeRaw`
-            UPDATE deployments
-            SET
-              status = 'QUEUED'::"DeploymentStatus",
-              worker_id = NULL,
-              lease_token = NULL,
-              lease_expires_at = NULL,
-              updated_at = (clock_timestamp() AT TIME ZONE 'UTC')::timestamp(3)
-            WHERE id = ${row.id}::uuid
-          `;
-
-          await appendDeploymentEventInTx(tx, {
-            projectId: row.project_id,
-            deploymentId: row.id,
-            type: 'DEPLOYMENT_RETRY_SCHEDULED',
-            actorType: 'SYSTEM',
-            dedupeKey: `retry-scheduled:${row.attempt_count}`,
-            message: `Deployment re-queued after lease expiration (attempt ${row.attempt_count}/${row.max_attempts})`,
-            metadata: {
-              attemptCount: row.attempt_count,
-              maxAttempts: row.max_attempts,
-            },
-          });
-        } else {
-          assertDeploymentTransition(row.status, 'FAILED');
-          nextStatus = 'FAILED';
-
-          await tx.$executeRaw`
-            UPDATE deployments
-            SET
-              status = 'FAILED'::"DeploymentStatus",
-              finished_at = (clock_timestamp() AT TIME ZONE 'UTC')::timestamp(3),
-              failure_code = 'LEASE_EXPIRED_MAX_ATTEMPTS',
-              failure_message = 'Deployment exceeded maximum worker attempts after lease expiration',
-              worker_id = NULL,
-              lease_token = NULL,
-              lease_expires_at = NULL,
-              updated_at = (clock_timestamp() AT TIME ZONE 'UTC')::timestamp(3)
-            WHERE id = ${row.id}::uuid
-          `;
-
-          await appendDeploymentEventInTx(tx, {
-            projectId: row.project_id,
-            deploymentId: row.id,
-            type: 'DEPLOYMENT_FAILED',
-            actorType: 'SYSTEM',
-            dedupeKey: `finished:${row.attempt_count}:failed`,
-            message: 'Deployment failed after exhausting maximum attempts on expired leases',
-            metadata: {
-              attemptCount: row.attempt_count,
-              maxAttempts: row.max_attempts,
-              failureCode: 'LEASE_EXPIRED_MAX_ATTEMPTS',
-            },
-          });
-        }
-
-        reclaimed.push({
-          deploymentId: row.id,
-          projectId: row.project_id,
-          previousStatus: row.status,
-          nextStatus,
-        });
+        reclaimed.push(await reclaimExpiredDeploymentRowInTx(tx, row));
       }
 
       return reclaimed;
+    });
+  },
+
+  async fenceContainerDeploymentForRemovalSafely(
+    params: FenceContainerDeploymentParams,
+  ): Promise<FenceContainerRemovalDecision> {
+    return prisma.$transaction(async (tx) => {
+      const rows = await tx.$queryRaw<
+        Array<LockedExpiredRow & { readonly lease_active: boolean }>
+      >`
+        SELECT
+          d.id,
+          d.project_id,
+          d.status,
+          d.attempt_count,
+          d.max_attempts,
+          d.worker_id,
+          d.cancel_requested_at,
+          d.cancelled_at,
+          (
+            d.lease_expires_at IS NOT NULL
+            AND d.lease_expires_at > (clock_timestamp() AT TIME ZONE 'UTC')::timestamp(3)
+          ) AS lease_active
+        FROM deployments d
+        WHERE d.id = ${params.deploymentId}::uuid
+        FOR UPDATE OF d SKIP LOCKED
+      `;
+
+      const row = rows[0];
+      if (!row) {
+        const present = await tx.$queryRaw<Array<{ readonly present: number }>>`
+          SELECT 1 AS present
+          FROM deployments
+          WHERE id = ${params.deploymentId}::uuid
+        `;
+        return present.length > 0
+          ? { removable: false, reason: 'LOCKED_OR_IN_FLIGHT' }
+          : { removable: true, reason: 'NOT_FOUND' };
+      }
+
+      if (
+        row.status === 'QUEUED' ||
+        row.status === 'SUCCEEDED' ||
+        row.status === 'FAILED' ||
+        row.status === 'CANCELLED'
+      ) {
+        return { removable: true, reason: 'TERMINAL_OR_QUEUED' };
+      }
+
+      const attemptMatches =
+        params.expectedAttemptCount === null || params.expectedAttemptCount === row.attempt_count;
+      const workerMatches =
+        params.expectedWorkerId === null || params.expectedWorkerId === row.worker_id;
+
+      if (!attemptMatches || !workerMatches) {
+        return { removable: true, reason: 'SUPERSEDED_ATTEMPT' };
+      }
+
+      if (row.lease_active) {
+        return { removable: false, reason: 'ACTIVE_LEASE' };
+      }
+
+      // Atomically fence the expired attempt before releasing the transaction so
+      // no worker can renew this lease after container removal is authorized.
+      await reclaimExpiredDeploymentRowInTx(tx, row);
+      return { removable: true, reason: 'LEASE_RECLAIMED' };
     });
   },
 
@@ -569,6 +690,9 @@ export const deploymentWorkerRepository: DeploymentWorkerRepository = {
         params.result.outcome === 'CANCELLED'
       ) {
         assertDeploymentTransition(row.status, 'CANCELLED');
+        const buildLogs = sanitizeOptionalBuildLogs(params.result.buildLogs);
+        const buildLogsTruncated = params.result.buildLogsTruncated ?? false;
+        const buildDurationMs = normalizeDurationMs(params.result.buildDurationMs);
 
         await tx.$executeRaw`
           UPDATE deployments
@@ -576,6 +700,10 @@ export const deploymentWorkerRepository: DeploymentWorkerRepository = {
             status = 'CANCELLED'::"DeploymentStatus",
             cancelled_at = COALESCE(cancelled_at, (clock_timestamp() AT TIME ZONE 'UTC')::timestamp(3)),
             finished_at = (clock_timestamp() AT TIME ZONE 'UTC')::timestamp(3),
+            build_logs = COALESCE(${buildLogs}, build_logs),
+            build_logs_truncated = CASE WHEN ${buildLogs !== null} THEN ${buildLogsTruncated} ELSE build_logs_truncated END,
+            build_duration_ms = COALESCE(${buildDurationMs}::int4, build_duration_ms),
+            output_summary = NULL,
             worker_id = NULL,
             lease_token = NULL,
             lease_expires_at = NULL,
@@ -608,6 +736,12 @@ export const deploymentWorkerRepository: DeploymentWorkerRepository = {
           return { applied: false, reason: 'INVALID_STATUS' };
         }
         assertDeploymentTransition(row.status, 'SUCCEEDED');
+        const buildLogs = sanitizeOptionalBuildLogs(params.result.buildLogs);
+        const buildLogsTruncated = params.result.buildLogsTruncated ?? false;
+        const buildDurationMs = normalizeDurationMs(params.result.buildDurationMs);
+        const outputSummaryJson = params.result.outputSummary
+          ? JSON.stringify(params.result.outputSummary)
+          : null;
 
         await tx.$executeRaw`
           UPDATE deployments
@@ -616,6 +750,10 @@ export const deploymentWorkerRepository: DeploymentWorkerRepository = {
             finished_at = (clock_timestamp() AT TIME ZONE 'UTC')::timestamp(3),
             failure_code = NULL,
             failure_message = NULL,
+            build_logs = ${buildLogs},
+            build_logs_truncated = ${buildLogsTruncated},
+            build_duration_ms = ${buildDurationMs}::int4,
+            output_summary = ${outputSummaryJson}::jsonb,
             worker_id = NULL,
             lease_token = NULL,
             lease_expires_at = NULL,
@@ -635,6 +773,14 @@ export const deploymentWorkerRepository: DeploymentWorkerRepository = {
             : 'Deployment execution finished cleanly',
           metadata: {
             attemptCount: row.attempt_count,
+            ...(buildDurationMs !== null ? { buildDurationMs } : {}),
+            ...(params.result.outputSummary
+              ? {
+                  outputFileCount: params.result.outputSummary.fileCount,
+                  outputTotalBytes: params.result.outputSummary.totalBytes,
+                }
+              : {}),
+            ...(buildLogsTruncated ? { buildLogsTruncated: true } : {}),
           },
         });
 
@@ -652,6 +798,9 @@ export const deploymentWorkerRepository: DeploymentWorkerRepository = {
 
       const failureCode = sanitizeFailureCode(params.result.failureCode);
       const failureMessage = sanitizeFailureMessage(params.result.failureMessage);
+      const buildLogs = sanitizeOptionalBuildLogs(params.result.buildLogs);
+      const buildLogsTruncated = params.result.buildLogsTruncated ?? false;
+      const buildDurationMs = normalizeDurationMs(params.result.buildDurationMs);
 
       if (params.result.retryable && row.attempt_count < row.max_attempts) {
         assertDeploymentTransition(row.status, 'QUEUED');
@@ -662,6 +811,10 @@ export const deploymentWorkerRepository: DeploymentWorkerRepository = {
             status = 'QUEUED'::"DeploymentStatus",
             failure_code = ${failureCode},
             failure_message = ${failureMessage},
+            build_logs = ${buildLogs},
+            build_logs_truncated = ${buildLogsTruncated},
+            build_duration_ms = ${buildDurationMs}::int4,
+            output_summary = NULL,
             worker_id = NULL,
             lease_token = NULL,
             lease_expires_at = NULL,
@@ -681,6 +834,7 @@ export const deploymentWorkerRepository: DeploymentWorkerRepository = {
             attemptCount: row.attempt_count,
             maxAttempts: row.max_attempts,
             failureCode,
+            ...(buildDurationMs !== null ? { buildDurationMs } : {}),
           },
         });
 
@@ -700,6 +854,10 @@ export const deploymentWorkerRepository: DeploymentWorkerRepository = {
           finished_at = (clock_timestamp() AT TIME ZONE 'UTC')::timestamp(3),
           failure_code = ${failureCode},
           failure_message = ${failureMessage},
+          build_logs = ${buildLogs},
+          build_logs_truncated = ${buildLogsTruncated},
+          build_duration_ms = ${buildDurationMs}::int4,
+          output_summary = NULL,
           worker_id = NULL,
           lease_token = NULL,
           lease_expires_at = NULL,
@@ -719,6 +877,8 @@ export const deploymentWorkerRepository: DeploymentWorkerRepository = {
           attemptCount: row.attempt_count,
           maxAttempts: row.max_attempts,
           failureCode,
+          ...(buildDurationMs !== null ? { buildDurationMs } : {}),
+          ...(buildLogsTruncated ? { buildLogsTruncated: true } : {}),
         },
       });
 

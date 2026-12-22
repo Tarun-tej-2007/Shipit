@@ -4,6 +4,8 @@ import {
   type CreateProjectDeploymentInput,
   deploymentBuildMetadataSchema,
   type DeploymentBuildMetadata,
+  deploymentBuildOutputSummarySchema,
+  type DeploymentBuildOutputSummary,
   type DeploymentDTO,
   type DeploymentEventDTO,
   environmentDeploymentOverridesSchema,
@@ -37,6 +39,14 @@ import { publishDeploymentWakeup } from '../workers/deploymentWorker.js';
 function parseBuildMetadata(raw: unknown): DeploymentBuildMetadata {
   const parsed = deploymentBuildMetadataSchema.safeParse(raw);
   return parsed.success ? parsed.data : {};
+}
+
+function parseBuildOutputSummary(raw: unknown): DeploymentBuildOutputSummary | null {
+  if (raw === null || raw === undefined) {
+    return null;
+  }
+  const parsed = deploymentBuildOutputSummarySchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
 }
 
 function parseEnvironmentOverrides(raw: unknown): EnvironmentDeploymentOverrides {
@@ -88,6 +98,10 @@ function toDeploymentDTO(record: DeploymentWithActors): DeploymentDTO {
     workerId: record.workerId,
     failureCode: record.failureCode,
     failureMessage: record.failureMessage,
+    buildLogs: record.buildLogs,
+    buildLogsTruncated: record.buildLogsTruncated,
+    buildDurationMs: record.buildDurationMs,
+    outputSummary: parseBuildOutputSummary(record.outputSummary),
     framework: record.framework,
     runtime: record.runtime,
     runtimeVersion: record.runtimeVersion,

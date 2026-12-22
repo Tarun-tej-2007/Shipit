@@ -917,6 +917,62 @@ export function DeploymentDetailSnapshotView({
         </dl>
       </div>
 
+      {/* Execution Output Summary & Redacted Logs */}
+      {deployment.outputSummary || deployment.buildLogs !== null || deployment.buildDurationMs !== null ? (
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <h4 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+              Sandbox Build Output
+            </h4>
+            {deployment.buildDurationMs !== null ? (
+              <span className="font-mono text-[11px] text-zinc-400">
+                Duration: {deployment.buildDurationMs}ms
+              </span>
+            ) : null}
+          </div>
+
+          {deployment.outputSummary ? (
+            <div className="space-y-1.5">
+              <dl className="grid grid-cols-1 gap-2 rounded-md border border-emerald-500/25 bg-emerald-500/5 p-3 font-mono sm:grid-cols-3">
+                <div>
+                  <dt className="text-[11px] text-zinc-500">Output Directory</dt>
+                  <dd className="mt-0.5 text-zinc-100">{deployment.outputSummary.directory}</dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] text-zinc-500">Validated Files / Size</dt>
+                  <dd className="mt-0.5 text-zinc-100">
+                    {deployment.outputSummary.fileCount} files · {deployment.outputSummary.totalBytes} B
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] text-zinc-500">Manifest SHA-256</dt>
+                  <dd className="mt-0.5 truncate text-zinc-300" title={deployment.outputSummary.digestSha256}>
+                    {deployment.outputSummary.digestSha256.slice(0, 16)}…
+                  </dd>
+                </div>
+              </dl>
+              <p className="text-[11px] text-zinc-400">
+                Build output metadata summary only — artifact storage and public serving are not enabled yet.
+              </p>
+            </div>
+          ) : null}
+
+          {deployment.buildLogs !== null ? (
+            <div className="rounded-md border border-border-default bg-canvas/70 p-3">
+              <div className="mb-1.5 flex items-center justify-between">
+                <span className="font-mono text-[11px] text-zinc-400">Build Logs (Redacted)</span>
+                {deployment.buildLogsTruncated ? (
+                  <Badge tone="warning">Truncated</Badge>
+                ) : null}
+              </div>
+              <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] text-zinc-200">
+                {deployment.buildLogs || '(no output)'}
+              </pre>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
       {/* Execution Event History */}
       <div className="space-y-2">
         <h4 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
